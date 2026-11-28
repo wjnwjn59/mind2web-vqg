@@ -503,9 +503,11 @@ def q_absence(
         answer=answer,
         answer_type="boolean",
         answer_source="screenshot",
-        primary=target,
+        # The yes/no is about the *section*, so that is what ``condition`` marks with ``*``;
+        # the control is a reference (it may sit inside a different section on a "No" row).
+        primary=section,
         container=section,
-        referents=[(target, "reference"), (section, "container")],
+        referents=[(section, "anchor"), (target, "reference")],
         extra={"polarity": "yes" if polarity_yes else "no", "section": section_label},
     )
 
@@ -661,6 +663,14 @@ def _condition(
     ]
     if question.kind == "consequence":
         lines.append(f"Planned action: {context.target_action or '(not given)'}")
+    if question.kind == "absence":
+        # ``*`` marks the section, so the control has to be named separately; it may sit
+        # inside that section (a "Yes" row) and then be cut from the outline.
+        reference = next(
+            (node for node, role in question.referents if role == "reference"), None
+        )
+        if reference is not None:
+            lines.append(f"Control to ask about: {tree.node_line(reference)}")
     lines.append("")
     lines.append("UI tree (the node marked with * is what the question is about):")
     lines.append(tree.outline(anchor=question.primary, max_lines=max_lines, max_label=80))

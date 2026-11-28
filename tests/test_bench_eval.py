@@ -160,6 +160,7 @@ def test_score_predictions_aggregates_per_type_and_track() -> None:
         _row(id="a:2", type="target_region", answer="top-left", meta={"requires_tree": False}),
     ]
     predictions = {
+        # leaks the gold answer ("Customer ID") -> a bad question, but well-shaped
         "a:0": {"prediction": "Which section contains the Customer ID field?"},
         "a:1": {"prediction": "In which region is the field?"},
     }
@@ -167,13 +168,68 @@ def test_score_predictions_aggregates_per_type_and_track() -> None:
 
     assert evaluation["rows"] == 3
     assert evaluation["predicted"] == 2
-    assert evaluation["by_type"]["container_membership"]["n"] == 1
-    assert evaluation["by_type"]["container_membership"]["answer_mention"] == 1.0
-    assert evaluation["by_type"]["target_region"]["n"] == 2
-    assert evaluation["by_type"]["target_region"]["answer_mention"] == 0.0
+    container = evaluation["by_type"]["container_membership"]
+    assert container["n"] == 1
+    assert container["shape_ok_rate"] == 1.0
+    assert container["answer_leak"] == 1.0
+    region = evaluation["by_type"]["target_region"]
+    assert region["n"] == 2
+    assert region["shape_ok_rate"] == 1.0
+    assert region["answer_leak"] == 0.0
     assert evaluation["by_track"]["tree_yes"]["n"] == 1
     assert evaluation["by_track"]["tree_no"]["n"] == 2
     assert any("no prediction yet" in warning for warning in evaluation["warnings"])
+
+
+def test_question_shape_ok_is_per_type() -> None:
+    assert bench_eval.question_shape_ok("absence", "Does the Menu section have a Save button?")
+    assert not bench_eval.question_shape_ok("absence", "Which section has a Save button?")
+    assert bench_eval.question_shape_ok("target_region", "Where is the search field?")
+    assert bench_eval.question_shape_ok(
+        "container_membership", "Which section contains the pick-up field?"
+    )
+    assert not bench_eval.question_shape_ok("container_membership", "What is the pick-up field?")
+    assert bench_eval.question_shape_ok(
+        "sibling_disambiguation", "Which of the two Add buttons belongs to the task?"
+    )
+    assert bench_eval.question_shape_ok("consequence", "What happens if the user clicks it?")
+    assert bench_eval.question_shape_ok("consequence", "If the user clicks it, what opens?")
+    assert bench_eval.question_shape_ok("target_label", "What text is written on the link?")
+    assert bench_eval.question_shape_ok("mystery", "anything") is None
+
+
+def test_quoted_referents_skips_the_task_text() -> None:
+    question = (
+        'Does the "Hi," section contain a "Cars & Services" button that the user could use '
+        'for "Book a Standard SUV to pick up on 10001 on april 10, 2023 for one day"?'
+    )
+    referents = bench_eval.quoted_referents(
+        question, "Book a Standard SUV to pick up on 10001 on april 10, 2023 for one day"
+    )
+    assert referents == ["Hi,", "Cars & Services"]
+
+
+def test_referent_coverage_counts_named_referents() -> None:
+    gold = 'If the user clicks the "Continue" link, what will happen?'
+    assert bench_eval.referent_coverage("What happens after clicking Continue?", gold) == 1.0
+    assert bench_eval.referent_coverage("What happens after clicking Cancel?", gold) == 0.0
+    assert (
+        bench_eval.referent_coverage(
+            "What text is on the link?", "What text is on the link?"
+        )
+        is None
+    )
+
+
+def test_score_predictions_reports_referent_coverage() -> None:
+    gold = 'Does the "Menu" section contain a "Save" button?'
+    rows = [_row(id="a:0", type="absence", question=gold, answer="No")]
+    hit = score_predictions(
+        rows, {"a:0": {"prediction": "Does the Menu section have a Save button?"}}
+    )
+    miss = score_predictions(rows, {"a:0": {"prediction": "Does the footer have a Delete button?"}})
+    assert hit["by_type"]["absence"]["referent_coverage"] == 1.0
+    assert miss["by_type"]["absence"]["referent_coverage"] == 0.0
 
 
 def test_score_predictions_flags_non_questions() -> None:

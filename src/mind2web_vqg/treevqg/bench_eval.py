@@ -10,15 +10,21 @@ backend from :mod:`mind2web_vqg.models`, appends every prediction to
 ``predictions.jsonl`` as it is produced, then scores the run per question type.
 
 The scores are intentionally simple and explainable — a benchmark you cannot read is
-not a benchmark:
+not a benchmark. Note what a *good* question must **not** contain: the answer. So
+"mentions the answer" is a **leak**, not a hit.
 
 ``asks``
     fraction of predictions that are actually questions (contain ``?``).
-``answer mention``
-    fraction whose text names the gold answer (a section, a label, a region…).
+``shape``
+    fraction with the expected form for the type (yes/no opener, "which section",
+    "what happens", "what text"…), checked by :func:`question_shape_ok`.
+``referent coverage``
+    the quoted on-page referents the gold question names (``"Continue"``, ``"Hi,"``…)
+    also appear in the generated question — i.e. it asks about the same thing.
+``answer leak``
+    fraction that literally give the answer away; lower is better.
 ``token F1`` / ``ROUGE-L``
-    lexical overlap with the gold question; low for a zero-shot model is expected,
-    high while ``answer mention`` is low usually means the question is too vague.
+    lexical overlap with the gold wording; a template match, not a correctness score.
 
 Usage::
 
@@ -50,7 +56,7 @@ from typing import Any
 from mind2web_vqg.cli import ensure_utf8
 from mind2web_vqg.paths import OUTPUT_DIR, PROCESSED_DIR
 from mind2web_vqg.treevqg import io as tree_io
-from mind2web_vqg.treevqg.bench import REQUIRES_TREE, TYPES
+from mind2web_vqg.treevqg.bench import TYPES
 
 #: Small enough for a 24 GB card in bf16; swap for ``vlm/Qwen/Qwen3.5-9B`` (needs
 #: ``--load-in-4bit`` there) or any other ``*ForConditionalGeneration`` checkpoint.
@@ -68,8 +74,8 @@ TYPE_PROMPTS: dict[str, str] = {
         "needs, so the answer tells them apart by section or by region."
     ),
     "absence": (
-        "Ask a YES/NO question: does a particular section of the page contain a control the "
-        "user could use for this task?"
+        "Ask a YES/NO question: does the section marked * contain the control named "
+        "in the condition, which the user could use for this task?"
     ),
     "consequence": (
         "Ask WHAT HAPPENS after the user activates the control marked * — which page, panel "
@@ -209,6 +215,135 @@ def is_question(text: Any) -> bool:
     return "?" in str(text or "")
 
 
+#: Function words dropped before comparing referents (question words are shared by every
+#: type, so they say nothing about *which* thing the question is about).
+_STOPWORDS = frozenset(
+    "a an the of in on at to for and or is are was were be been being by with that this "
+    "these those from as it its their his her user users page question which what where "
+    "when who whom whose does do did can could will would should may might must".split()
+)
+
+_QUOTED_RE = re.compile(r'"([^"]{2,160})"')
+
+#: Openers that make a question answerable by yes/no.
+_YES_NO = frozenset({"does", "do", "is", "are", "can", "will", "has", "have", "should", "would"})
+
+#: Per-type wording that a correct question is expected to contain.
+_SHAPE_HINTS: dict[str, tuple[str, ...]] = {
+    "target_region": (
+        "where",
+        "which part",
+        "what part",
+        "region",
+        "area of the page",
+        "located",
+    ),
+    "container_membership": (
+        "which section",
+        "what section",
+        "which card",
+        "which panel",
+        "which form",
+        "which part of the page",
+        "which area",
+        "which menu",
+        "which modal",
+        "which dialog",
+    ),
+    "consequence": (
+        "what happen",
+        "what will happen",
+        "what occurs",
+        "what will occur",
+        "what comes next",
+    ),
+    "target_label": (
+        "what text",
+        "which text",
+        "what label",
+        "what is the label",
+        "what does",
+        "what is written",
+        "what's written",
+        "what word",
+        "text on",
+    ),
+}
+
+#: Wording that signals "several identical controls".
+_SIBLING_HINTS = (
+    "same",
+    "identical",
+    "duplicate",
+    "labelled",
+    "labeled",
+    "called",
+    "two",
+    "three",
+    "four",
+    "several",
+    "multiple",
+    "both",
+    "all",
+)
+
+
+def content_tokens(text: Any) -> set[str]:
+    """Tokens minus stopwords (shared ``tokens()`` normalisation)."""
+    return {token for token in tokens(text) if token not in _STOPWORDS}
+
+
+def quoted_referents(question: Any, task: Any = "") -> list[str]:
+    """Quoted spans in the gold question that name on-page referents.
+
+    The task text is quoted in most templates (``... for "Book a car ...""``) and is
+    already in the prompt, so spans that mostly overlap the task are dropped; what is
+    left is the control/section the question is about.
+    """
+    task_tokens = content_tokens(task)
+    referents: list[str] = []
+    for span in _QUOTED_RE.findall(str(question or "")):
+        span_tokens = content_tokens(span)
+        if not span_tokens:
+            continue
+        if task_tokens and len(span_tokens & task_tokens) / len(span_tokens) >= 0.5:
+            continue
+        referents.append(span)
+    return referents
+
+
+def referent_coverage(prediction: Any, gold_question: Any, task: Any = "") -> float | None:
+    """Share of the gold question's referents that the prediction also names.
+
+    ``None`` when the gold question names no referent beyond the task (target_label /
+    target_region: there the model has to infer the control from the task text).
+    """
+    spans = quoted_referents(gold_question, task)
+    if not spans:
+        return None
+    predicted = content_tokens(prediction)
+    hits = sum(1.0 for span in spans if content_tokens(span) <= predicted)
+    return round(hits / len(spans), 3)
+
+
+def question_shape_ok(kind: str, question: Any) -> bool | None:
+    """Whether the question has the form the type asks for (``None`` = not checked)."""
+    text = normalize(question)
+    if not text:
+        return False
+    if kind == "absence":
+        words = tokens(question)
+        return bool(words) and words[0] in _YES_NO
+    if kind == "sibling_disambiguation":
+        return "which" in text and any(hint in text for hint in _SIBLING_HINTS)
+    hints = _SHAPE_HINTS.get(kind)
+    if hints is None:
+        return None
+    if kind == "consequence" and text.startswith("if "):
+        return True
+    return any(hint in text for hint in hints)
+
+
 # --------------------------------------------------------------------------- #
 # Row selection
 # --------------------------------------------------------------------------- #
@@ -248,9 +383,20 @@ def _block(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate one group of scored records."""
     return {
         "n": len(records),
+        "predicted": sum(1 for record in records if record["prediction"]),
         "asks_rate": _mean(1.0 if record["asks"] else 0.0 for record in records),
-        "answer_mention": _mean(
-            record["mention"] for record in records if record["mention"] is not None
+        "shape_ok_rate": _mean(
+            1.0 if record["shape"] else 0.0
+            for record in records
+            if record["shape"] is not None and record["prediction"]
+        ),
+        "referent_coverage": _mean(
+            record["referent"]
+            for record in records
+            if record["referent"] is not None and record["prediction"]
+        ),
+        "answer_leak": _mean(
+            1.0 if record["leak"] else 0.0 for record in records if record["leak"] is not None
         ),
         "token_f1": _mean(record["token_f1"] for record in records),
         "rouge_l": _mean(record["rouge_l"] for record in records),
@@ -267,18 +413,22 @@ def score_predictions(
     for row in rows:
         row_id = str(row.get("id"))
         prediction = str(predictions.get(row_id, {}).get("prediction") or "")
+        kind = str(row.get("type"))
         gold_question = str(row.get("question") or "")
         gold_answer = str(row.get("answer") or "")
+        task = str(row.get("meta", {}).get("task") or "")
         records.append(
             {
                 "id": row_id,
-                "type": str(row.get("type")),
+                "type": kind,
                 "requires_tree": bool(row.get("meta", {}).get("requires_tree")),
                 "prediction": prediction,
                 "gold_question": gold_question,
                 "gold_answer": gold_answer,
                 "asks": is_question(prediction),
-                "mention": answer_mentioned(prediction, gold_answer),
+                "shape": question_shape_ok(kind, prediction),
+                "referent": referent_coverage(prediction, gold_question, task),
+                "leak": answer_mentioned(prediction, gold_answer),
                 "token_f1": token_f1(prediction, gold_question),
                 "rouge_l": rouge_l(prediction, gold_question),
                 "exact": bool(prediction) and normalize(prediction) == normalize(gold_question),
@@ -327,23 +477,37 @@ def build_warnings(evaluation: dict[str, Any], records: list[dict[str, Any]]) ->
             f"{empty} prediction(s) are empty — the model returned nothing, often a "
             "tokenizer/chat-template problem rather than a hard question"
         )
-    if totals["asks_rate"] < 0.8:
+    if totals["asks_rate"] < 0.9:
         warnings.append(
             f"only {totals['asks_rate']:.0%} of predictions contain '?': the model is "
             "probably answering or explaining instead of asking; tighten the prompt or "
             "raise --max-new-tokens"
         )
+    if totals["shape_ok_rate"] < 0.6:
+        warnings.append(
+            f"only {totals['shape_ok_rate']:.0%} of questions have the form their type asks "
+            "for (yes/no, which section, what happens…): fix TYPE_PROMPTS before judging "
+            "the model"
+        )
+    if totals["answer_leak"] > 0.2:
+        warnings.append(
+            f"{totals['answer_leak']:.0%} of questions contain the gold answer: a correct "
+            "question must not give the answer away"
+        )
     for kind, block in evaluation["by_type"].items():
-        if kind in REQUIRES_TREE and block["answer_mention"] == 0.0:
+        if (
+            block["n"] >= 3
+            and block["referent_coverage"] > 0
+            and block["referent_coverage"] < 0.3
+        ):
             warnings.append(
-                f"{kind}: no prediction names the gold answer — this type is a "
-                "compositional question, a flat caption model is expected to fail; "
-                "check the prompt before blaming the model"
+                f"{kind}: referent coverage {block['referent_coverage']:.2f} — the generated "
+                "questions talk about a different control/section than the gold question"
             )
-    if totals["token_f1"] < 0.10 and totals["asks_rate"] >= 0.8:
+    if totals["token_f1"] < 0.15 and totals["asks_rate"] >= 0.9:
         warnings.append(
             f"token F1 {totals['token_f1']:.2f} is low: wording differs from the reference "
-            "templates, which is normal zero-shot; read answer_mention and report.md first"
+            "templates, which is normal zero-shot; read shape and referent coverage first"
         )
     return warnings
 
@@ -361,28 +525,22 @@ def render_markdown(evaluation: dict[str, Any], *, split: str, settings: dict[st
         f"- screenshot given to the model: {'yes' if settings.get('with_image') else 'no'}",
         f"- rows: {evaluation['rows']} (predicted: {evaluation['predicted']})",
         "",
-        "| type | n | asks | answer mention | token F1 | ROUGE-L |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
+        "| type | n | asks | shape | referent | leak | token F1 | ROUGE-L |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for kind, block in evaluation["by_type"].items():
-        lines.append(
-            f"| `{kind}` | {block['n']} | {block['asks_rate']:.2f} | "
-            f"{block['answer_mention']:.2f} | {block['token_f1']:.2f} | {block['rouge_l']:.2f} |"
-        )
+        lines.append(_markdown_row(kind, block))
     lines += [
         "",
         "## Aggregate",
         "",
-        "| group | n | asks | answer mention | token F1 | ROUGE-L |",
-        "| --- | ---: | ---: | ---: | ---: | ---: |",
+        "| group | n | asks | shape | referent | leak | token F1 | ROUGE-L |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for name, block in [("all", totals), *evaluation["by_track"].items()]:
         if not block["n"]:
             continue
-        lines.append(
-            f"| {name} | {block['n']} | {block['asks_rate']:.2f} | "
-            f"{block['answer_mention']:.2f} | {block['token_f1']:.2f} | {block['rouge_l']:.2f} |"
-        )
+        lines.append(_markdown_row(name, block))
     lines += ["", "## Warnings", ""]
     warnings = evaluation["warnings"]
     lines += [f"- {warning}" for warning in warnings] if warnings else ["- none"]
@@ -390,14 +548,28 @@ def render_markdown(evaluation: dict[str, Any], *, split: str, settings: dict[st
         "",
         "## How to read this",
         "",
-        "- `asks` should be ~1.0; below that the run is invalid, not just weak.",
-        "- `answer mention` = the generated question names the same section / label / region "
-        "as the gold one; the metric that matters for `tree=yes` types.",
-        "- token F1 / ROUGE-L compare wording with one reference template: useful for "
+        "- `asks` must be ~1.0; below that the run is invalid, not just weak.",
+        "- `shape` = the question has the form its type asks for (yes/no opener, "
+        "“which section”, “what happens”, “what text”). A vague question fails here.",
+        "- `referent` = the quoted control/section named by the gold question also appears "
+        "in the generated one. `n/a` for `target_label`/`target_region`, where the gold "
+        "question names no referent beyond the task.",
+        "- `leak` = the question contains the gold answer. **Lower is better**; a correct "
+        "question must not give its answer away.",
+        "- `token F1` / `ROUGE-L` compare wording with one reference template: useful for "
         "regressions, not as the headline score.",
         "",
     ]
     return "\n".join(lines)
+
+
+def _markdown_row(name: str, block: dict[str, Any]) -> str:
+    referent = f"{block['referent_coverage']:.2f}" if block["referent_coverage"] > 0 else "n/a"
+    return (
+        f"| `{name}` | {block['n']} | {block['asks_rate']:.2f} | "
+        f"{block['shape_ok_rate']:.2f} | {referent} | {block['answer_leak']:.2f} | "
+        f"{block['token_f1']:.2f} | {block['rouge_l']:.2f} |"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -502,26 +674,27 @@ def generate(
 
 def print_summary(evaluation: dict[str, Any], *, model_name: str, with_image: bool) -> None:
     print(f"[bench-eval] model: {model_name} | screenshot: {'yes' if with_image else 'no'}")
-    print(f"{'type':26s} {'n':>4s} {'asks':>5s} {'mention':>8s} {'F1':>6s} {'ROUGE-L':>8s}")
-    for kind, block in evaluation["by_type"].items():
-        print(
-            f"{kind:26s} {block['n']:4d} {block['asks_rate']:5.2f} "
-            f"{block['answer_mention']:8.2f} {block['token_f1']:6.2f} {block['rouge_l']:8.2f}"
-        )
-    totals = evaluation["totals"]
     print(
-        f"{'ALL':26s} {totals['n']:4d} {totals['asks_rate']:5.2f} "
-        f"{totals['answer_mention']:8.2f} {totals['token_f1']:6.2f} {totals['rouge_l']:8.2f}"
+        f"{'type':26s} {'n':>4s} {'asks':>5s} {'shape':>6s} {'refer':>6s} "
+        f"{'leak':>5s} {'F1':>6s} {'ROUGE-L':>8s}"
     )
+    for kind, block in evaluation["by_type"].items():
+        print(f"{kind:26s} " + _summary_row(block))
+    print(f"{'ALL':26s} " + _summary_row(evaluation["totals"]))
     for name, block in evaluation["by_track"].items():
         if block["n"]:
-            print(
-                f"{name:26s} {block['n']:4d} {block['asks_rate']:5.2f} "
-                f"{block['answer_mention']:8.2f} {block['token_f1']:6.2f} "
-                f"{block['rouge_l']:8.2f}"
-            )
+            print(f"{name:26s} " + _summary_row(block))
     for warning in evaluation["warnings"]:
         print(f"[bench-eval] warning: {warning}")
+
+
+def _summary_row(block: dict[str, Any]) -> str:
+    referent = f"{block['referent_coverage']:6.2f}" if block["referent_coverage"] > 0 else "   n/a"
+    return (
+        f"{block['n']:4d} {block['asks_rate']:5.2f} {block['shape_ok_rate']:6.2f} "
+        f"{referent} {block['answer_leak']:5.2f} {block['token_f1']:6.2f} "
+        f"{block['rouge_l']:8.2f}"
+    )
 
 
 def default_examples_path(split: str) -> Path:

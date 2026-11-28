@@ -9,6 +9,7 @@ import json
 from typing import Any
 
 from mind2web_vqg.treevqg.bench import (
+    _condition,
     _make_row,
     q_absence,
     q_consequence,
@@ -142,6 +143,13 @@ def test_absence_is_balanced_and_named() -> None:
     assert question.answer in {"Yes", "No"}
     assert question.extra["section"]
     assert question.extra["polarity"] in {"yes", "no"}
+    # The yes/no is about the *section*, so that is what the condition marks with ``*``;
+    # the control is named on its own line so it stays visible when the outline is cut.
+    assert question.primary == question.container
+    assert any(role == "reference" for _, role in question.referents)
+    condition = _condition(tree, question, context(), max_lines=60)
+    assert 'button "Add" *' not in condition
+    assert "Control to ask about:" in condition
 
 
 def test_consequence_reads_the_next_state() -> None:

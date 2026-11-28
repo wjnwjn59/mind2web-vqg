@@ -278,6 +278,13 @@ class UiTree:
         return tree, remap
 
     # -- prompt rendering -------------------------------------------------- #
+    def node_line(self, node_id: int, *, max_label: int = 80) -> str:
+        """One outline-style line for a single node (no indentation, no ``*``)."""
+        node = self.nodes[node_id]
+        label = self.label(node_id, max_len=max_label)
+        shown = f' "{label}"' if label else ""
+        return f"<{node.tag}> {node.role}{shown}"
+
     def outline(
         self,
         *,
