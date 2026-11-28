@@ -102,6 +102,7 @@ def test_build_prompt_falls_back_to_input() -> None:
 def test_build_prompt_handles_unknown_types() -> None:
     prompt = build_prompt(_row(type="mystery"))
     assert bench_eval.GENERIC_PROMPT in prompt
+    assert "Never write '*'" in prompt
 
 
 # --------------------------------------------------------------------------- #

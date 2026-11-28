@@ -66,39 +66,43 @@ DEFAULT_MODEL = "vlm/Qwen/Qwen2.5-VL-7B-Instruct"
 #: only the *kind* of question is described, exactly like a task instruction.
 TYPE_PROMPTS: dict[str, str] = {
     "container_membership": (
-        "Ask WHICH SECTION of the page — a card, form, panel or navigation area — contains "
-        "the control marked *, so the answer is the name of that section."
+        "Ask WHICH SECTION, card, form, panel, menu, or area of the page contains the "
+        "target control (marked * in the tree), so the answer names that section."
     ),
     "sibling_disambiguation": (
-        "Several controls on the page share the same label. Ask WHICH one the user's task "
-        "needs, so the answer tells them apart by section or by region."
+        "Several controls on the page share the same label. Ask WHICH ONE is needed for "
+        "the user's task, so the answer distinguishes them by section or region."
     ),
     "absence": (
-        "Ask a YES/NO question: does the section marked * contain the control named "
-        "in the condition, which the user could use for this task?"
+        "Ask a YES/NO question about whether the target section (marked * in the tree) "
+        "contains the control named in the condition that helps with the user's task."
     ),
     "consequence": (
-        "Ask WHAT HAPPENS after the user activates the control marked * — which page, panel "
-        "or state appears next — so the answer names the next state."
+        "Ask WHAT HAPPENS after the user interacts with the target control (marked * in "
+        "the tree) — which page, panel, dialog, or state appears next."
     ),
     "target_label": (
-        "Ask WHAT TEXT is written on the control marked *, so the answer is that visible label."
+        "Ask WHAT TEXT or label is shown on the target control (marked * in the tree), "
+        "so the answer is its visible text."
     ),
     "target_region": (
-        "Ask WHERE on the page the control marked * is, so the answer is a coarse 3x3 region "
-        "(top-left, top-center, …, bottom-right)."
+        "Ask WHERE on the page the target element (marked * in the tree) is located, so "
+        "the answer is a coarse 3x3 region (top-left, top-center, ..., bottom-right)."
     ),
 }
 
 GENERIC_PROMPT = (
-    "Ask ONE specific question about the control marked *, so the answer is something a "
-    "person can state after looking at the page."
+    "Ask ONE natural, specific question about the target element (marked * in the tree), "
+    "so a person looking at the page can answer it."
 )
 
 _RULES = (
     "Rules:\n"
-    "- Ask about one thing only; use just the task and the page outline.\n"
-    "- Do not answer the question, do not explain, do not add quotation marks.\n"
+    "- Never write '*' or 'marked *' in your question; refer to the element by its "
+    "visible label and role from the tree (e.g. the \"Checkout\" button, the search box).\n"
+    "- Vary your phrasing naturally across questions instead of repeating one rigid "
+    "template, while keeping the required question type clear.\n"
+    "- Do not answer the question, do not explain, and do not wrap the output in quotes.\n"
     "- Output exactly one question, ending with '?'."
 )
 
