@@ -219,43 +219,57 @@ def _crop_box(boxes: list[dict[str, Any]], width: int, height: int) -> tuple[int
     return left, top, max(1, right - left), max(1, bottom - top)
 
 
-def _crop_image(
-    row: dict[str, Any], image_path: Path, out_path: Path, *, crop_to_referents: bool = False
+def _draw_boxes(
+    image: Any,
+    boxes: list[dict[str, Any]],
+    *,
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
+) -> Any:
+    from PIL import ImageDraw, ImageFont
+
+    canvas = image.copy()
+    draw = ImageDraw.Draw(canvas)
+    try:
+        font = ImageFont.load_default(size=13)
+    except TypeError:  # Pillow < 10.1
+        font = ImageFont.load_default()
+    # Containers first, the anchor last, so the most important box stays visible.
+    order = {"container": 0, "candidate": 1, "reference": 2, "anchor": 3}
+    for box in sorted(boxes, key=lambda item: order.get(str(item.get("kind")), -1)):
+        colour, _, name = _KIND_STYLE.get(
+            str(box.get("kind")), ("#64748b", "solid", str(box.get("kind")))
+        )
+        x, y, w, h = box["px"]
+        x0, y0 = x - offset_x, y - offset_y
+        x1, y1 = x0 + w, y0 + h
+        draw.rectangle([x0, y0, x1, y1], outline=colour, width=3)
+        text = f'{name}: {str(box.get("label") or box.get("role") or "")[:38]}'
+        text_w = draw.textlength(text, font=font)
+        label_top = max(0, y0 - 16)
+        draw.rectangle([x0, label_top, x0 + text_w + 6, label_top + 16], fill=colour)
+        draw.text((x0 + 3, label_top + 2), text, fill="#ffffff", font=font)
+    return canvas
+
+
+def _render_images(
+    row: dict[str, Any], image_path: Path, crop_path: Path, full_path: Path
 ) -> list[dict[str, Any]] | None:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image
 
     try:
         with Image.open(image_path) as image:
             image = image.convert("RGB")
             width, height = image.size
             boxes = _boxes(row, width, height)
-            if crop_to_referents:
-                left, top, box_w, box_h = _crop_box(boxes, width, height)
-                canvas = image.crop((left, top, left + box_w, top + box_h))
-            else:
-                left, top = 0, 0
-                canvas = image.copy()
-            draw = ImageDraw.Draw(canvas)
-            try:
-                font = ImageFont.load_default(size=13)
-            except TypeError:  # Pillow < 10.1
-                font = ImageFont.load_default()
-            # Containers first, the anchor last, so the most important box stays visible.
-            order = {"container": 0, "candidate": 1, "reference": 2, "anchor": 3}
-            for box in sorted(boxes, key=lambda item: order.get(str(item.get("kind")), -1)):
-                colour, _, name = _KIND_STYLE.get(
-                    str(box.get("kind")), ("#64748b", "solid", str(box.get("kind")))
-                )
-                x, y, w, h = box["px"]
-                x0, y0 = x - left, y - top
-                x1, y1 = x0 + w, y0 + h
-                draw.rectangle([x0, y0, x1, y1], outline=colour, width=3)
-                text = f'{name}: {str(box.get("label") or box.get("role") or "")[:38]}'
-                text_w = draw.textlength(text, font=font)
-                label_top = max(0, y0 - 16)
-                draw.rectangle([x0, label_top, x0 + text_w + 6, label_top + 16], fill=colour)
-                draw.text((x0 + 3, label_top + 2), text, fill="#ffffff", font=font)
-            canvas.save(out_path, format="JPEG", quality=85, optimize=True)
+            left, top, box_w, box_h = _crop_box(boxes, width, height)
+            cropped = image.crop((left, top, left + box_w, top + box_h))
+            _draw_boxes(cropped, boxes, offset_x=left, offset_y=top).save(
+                crop_path, format="JPEG", quality=85, optimize=True
+            )
+            _draw_boxes(image, boxes).save(
+                full_path, format="JPEG", quality=85, optimize=True
+            )
     except (OSError, ValueError):
         return None
     return boxes
@@ -329,7 +343,14 @@ def _prediction_block(prediction: str, gold_answer: str) -> str:
     )
 
 
-def _card(row: dict[str, Any], image_rel: str, index: int) -> str:
+def _card(
+    row: dict[str, Any],
+    crop_rel: str,
+    full_rel: str,
+    index: int,
+    *,
+    default_full: bool = False,
+) -> str:
     kind = _row_type(row)
     question = _row_question(row)
     answer = _row_answer(row)
@@ -353,17 +374,26 @@ def _card(row: dict[str, Any], image_rel: str, index: int) -> str:
         else ""
     )
     condition_text = str(row.get("condition") or row.get("input") or "")
-    shot_html = (
-        f'<div class="shot" data-zoom="1">'
-        f'<img src="{_esc(image_rel)}" alt="screenshot crop with referents drawn" loading="lazy">'
-        f'<span class="zoom-hint">Click để phóng to</span>'
-        f"</div>"
-        if image_rel
-        else (
+    if crop_rel and full_rel:
+        initial = full_rel if default_full else crop_rel
+        shot_html = (
+            f'<div class="shot" data-zoom="1" data-crop="{_esc(crop_rel)}" '
+            f'data-full="{_esc(full_rel)}">'
+            f'<div class="shot-tabs">'
+            f'<button type="button" class="shot-tab{" is-active" if not default_full else ""}" '
+            f'data-which="crop">Crop</button>'
+            f'<button type="button" class="shot-tab{" is-active" if default_full else ""}" '
+            f'data-which="full">Full</button>'
+            f"</div>"
+            f'<img src="{_esc(initial)}" alt="screenshot with referents drawn" loading="lazy">'
+            f'<span class="zoom-hint">Click để phóng to</span>'
+            f"</div>"
+        )
+    else:
+        shot_html = (
             '<div class="shot shot-empty">'
             "<span>Không có ảnh (text-only / missing image)</span></div>"
         )
-    )
     task_html = f'<p class="task"><b>Task</b> {_esc(task)}</p>' if task else ""
     answer_html = f'<p class="a"><b>A</b> {_esc(answer)}</p>' if answer else ""
     details_html = (
@@ -906,6 +936,8 @@ def _toolbar(rows: list[dict[str, Any]], kinds: list[str]) -> str:
       <button class="mode-btn is-active" type="button" data-mode="grid">Grid</button>
       <button class="mode-btn" type="button" data-mode="compact">Compact</button>
       <button class="mode-btn" type="button" data-mode="list">Text-only</button>
+      <button class="mode-btn" id="all-crop" type="button" title="Tất cả sang ảnh cắt">Tất cả Crop</button>
+      <button class="mode-btn" id="all-full" type="button" title="Tất cả sang ảnh gốc">Tất cả Full</button>
       <button class="mode-btn" id="print-pdf" type="button" title="Lưu PDF">In / PDF</button>
       <button class="mode-btn" id="theme-toggle" type="button" title="Sáng / Tối">☀/🌙</button>
     </div>
@@ -1038,19 +1070,25 @@ def render_gallery(
     for row in rows:
         index += 1
         source_image = Path(str(row.get("image") or ""))
-        image_rel = ""
+        crop_rel = ""
+        full_rel = ""
         if source_image.is_file():
-            name = f"{index:03d}_{_slug(str(row.get('id') or index))}.jpg"
-            rendered = _crop_image(
-                row, source_image, images_dir / name, crop_to_referents=crop_to_referents
+            slug = _slug(str(row.get("id") or index))
+            crop_name = f"{index:03d}_{slug}_crop.jpg"
+            full_name = f"{index:03d}_{slug}_full.jpg"
+            rendered = _render_images(
+                row, source_image, images_dir / crop_name, images_dir / full_name
             )
             if rendered is not None:
-                image_rel = f"images/{name}"
+                crop_rel = f"images/{crop_name}"
+                full_rel = f"images/{full_name}"
             else:
                 missing += 1
         else:
             missing += 1
-        cards_by_type[_row_type(row)].append(_card(row, image_rel, index))
+        cards_by_type[_row_type(row)].append(
+            _card(row, crop_rel, full_rel, index, default_full=not crop_to_referents)
+        )
 
     sections = [
         _type_section(
@@ -1254,6 +1292,11 @@ main { padding: 24px 32px 80px; display: grid; gap: 30px; max-width: 1680px; mar
 .shot { position: relative; margin: 12px 0 8px; border: 1px solid var(--line); border-radius: 8px;
         overflow: hidden; max-height: 460px; background: var(--track); cursor: zoom-in; }
 .shot img { display: block; width: 100%; object-fit: contain; max-height: 460px; }
+.shot-tabs { position: absolute; top: 8px; left: 8px; z-index: 4; display: inline-flex;
+             gap: 2px; background: rgb(15 23 42 / .78); padding: 2px; border-radius: 7px; }
+.shot-tab { font: inherit; font-size: 11px; border: 0; background: transparent; color: #cbd5e1;
+            padding: 2px 8px; border-radius: 5px; cursor: pointer; }
+.shot-tab.is-active { background: #2563eb; color: #fff; font-weight: 600; }
 .zoom-hint { position: absolute; right: 8px; bottom: 8px; background: rgb(15 23 42 / .72);
              color: #f8fafc; font-size: 11px; padding: 2px 8px; border-radius: 999px;
              opacity: 0; transition: opacity .15s; pointer-events: none; }
@@ -1337,7 +1380,7 @@ body[data-view="list"] .card { padding: 10px 14px; }
     --card: #ffffff; --track: #eef2f7; --code-bg: #f1f5f9;
     background: #fff !important; color: #0f172a !important;
   }
-  .toolbar, .copy, .zoom-hint, .lightbox, details { display: none !important; }
+  .toolbar, .copy, .zoom-hint, .lightbox, .shot-tabs, details { display: none !important; }
   header.page { padding: 14px 18px; }
   main { padding: 14px 18px; gap: 18px; }
   .panel, .card, .kpi { break-inside: avoid; page-break-inside: avoid; box-shadow: none; }
@@ -1464,6 +1507,16 @@ _JS = """
   }
 
   document.addEventListener('click', (event) => {
+    const tab = event.target.closest('.shot-tab');
+    if (tab) {
+      event.stopPropagation();
+      const shot = tab.closest('.shot');
+      const which = tab.dataset.which;
+      const img = shot.querySelector('img');
+      img.src = which === 'full' ? shot.dataset.full : shot.dataset.crop;
+      shot.querySelectorAll('.shot-tab').forEach((t) => t.classList.toggle('is-active', t === tab));
+      return;
+    }
     const shot = event.target.closest('.shot[data-zoom="1"]');
     if (!shot) return;
     lbItems = cards.filter((c) => !c.hidden && c.querySelector('.shot[data-zoom="1"]'));
@@ -1471,6 +1524,19 @@ _JS = """
     const idx = lbItems.indexOf(card);
     if (idx >= 0) showLb(idx);
   });
+  function setAllShots(which) {
+    document.querySelectorAll('.shot[data-crop][data-full]').forEach((shot) => {
+      const img = shot.querySelector('img');
+      img.src = which === 'full' ? shot.dataset.full : shot.dataset.crop;
+      shot.querySelectorAll('.shot-tab').forEach((t) => {
+        t.classList.toggle('is-active', t.dataset.which === which);
+      });
+    });
+  }
+  const allCropBtn = document.getElementById('all-crop');
+  const allFullBtn = document.getElementById('all-full');
+  if (allCropBtn) allCropBtn.addEventListener('click', () => setAllShots('crop'));
+  if (allFullBtn) allFullBtn.addEventListener('click', () => setAllShots('full'));
   if (lb) {
     document.getElementById('lb-close').addEventListener('click', () => { lb.hidden = true; });
     document.getElementById('lb-prev').addEventListener('click', () => showLb(lbIdx - 1));

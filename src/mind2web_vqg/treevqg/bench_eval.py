@@ -98,8 +98,10 @@ GENERIC_PROMPT = (
 
 _RULES = (
     "Rules:\n"
-    "- Never write '*' or 'marked *' in your question; refer to the element by its "
-    "visible label and role from the tree (e.g. the \"Checkout\" button, the search box).\n"
+    "- Never write '*' or 'marked *' in your question; replace '*' with the element's "
+    "actual visible label and role from the tree/screenshot.\n"
+    "- Bad (forbidden): Which section contains the control marked *?\n"
+    "- Good: Which section of the page contains the \"Checkout\" button?\n"
     "- Vary your phrasing naturally across questions instead of repeating one rigid "
     "template, while keeping the required question type clear.\n"
     "- Do not answer the question, do not explain, and do not wrap the output in quotes.\n"
