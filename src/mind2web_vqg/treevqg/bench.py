@@ -299,6 +299,11 @@ def _node_bbox(tree: UiTree, node_id: int) -> tuple[list[float] | None, bool]:
 # --------------------------------------------------------------------------- #
 # Generators — all share the same signature so they can be tabulated
 # --------------------------------------------------------------------------- #
+def _pick_template(seed_text: str, templates: tuple[str, ...]) -> str:
+    idx = sum(ord(ch) for ch in seed_text) % len(templates)
+    return templates[idx]
+
+
 def q_target_label(
     tree: UiTree,
     target: int,
@@ -313,12 +318,17 @@ def q_target_label(
     if is_weak_label(label):
         return None
     role = _role(tree, target)
+    question = _pick_template(
+        f"label:{label}:{role}:{context.task}",
+        (
+            f"What text is shown on the {role} needed for {_task_phrase(context)}?",
+            f"What is the label on the {role} used for {_task_phrase(context)}?",
+            f"Which text appears on the {role} for {_task_phrase(context)}?",
+        ),
+    )
     return BenchQuestion(
         kind="target_label",
-        question=(
-            f"What text is shown on the {role} that the user needs for "
-            f"{_task_phrase(context)}?"
-        ),
+        question=question,
         answer=label,
         answer_type="text",
         answer_source="screenshot",
@@ -341,9 +351,16 @@ def q_target_region(
     if not region:
         return None
     role = _role(tree, target)
+    question = _pick_template(
+        f"region:{role}:{region}:{context.task}",
+        (
+            f"Where on the page is the {role} needed for {_task_phrase(context)}?",
+            f"In which region of the page is the {role} for {_task_phrase(context)} located?",
+        ),
+    )
     return BenchQuestion(
         kind="target_region",
-        question=f"Where on the page is the {role} the user needs for {_task_phrase(context)}?",
+        question=question,
         answer=region,
         answer_type="region",
         answer_source="screenshot",
@@ -369,12 +386,17 @@ def q_container_membership(
     if container is None or not _usable_title(container.label):
         return None
     role = _role(tree, target)
+    question = _pick_template(
+        f"container:{label}:{role}:{container.label}",
+        (
+            f'Which section of the page contains the "{label}" {role}?',
+            f'Under which section of the page is the "{label}" {role} located?',
+            f'Which page section holds the "{label}" {role} for this task?',
+        ),
+    )
     return BenchQuestion(
         kind="container_membership",
-        question=(
-            f'Which section of the page contains the "{label}" {role} '
-            f"that the user needs for {_task_phrase(context)}?"
-        ),
+        question=question,
         answer=container.label,
         answer_type="container",
         answer_source="screenshot",

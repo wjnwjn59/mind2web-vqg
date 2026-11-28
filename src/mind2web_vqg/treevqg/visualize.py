@@ -220,7 +220,7 @@ def _crop_box(boxes: list[dict[str, Any]], width: int, height: int) -> tuple[int
 
 
 def _crop_image(
-    row: dict[str, Any], image_path: Path, out_path: Path
+    row: dict[str, Any], image_path: Path, out_path: Path, *, crop_to_referents: bool = False
 ) -> list[dict[str, Any]] | None:
     from PIL import Image, ImageDraw, ImageFont
 
@@ -229,9 +229,13 @@ def _crop_image(
             image = image.convert("RGB")
             width, height = image.size
             boxes = _boxes(row, width, height)
-            left, top, box_w, box_h = _crop_box(boxes, width, height)
-            crop = image.crop((left, top, left + box_w, top + box_h))
-            draw = ImageDraw.Draw(crop)
+            if crop_to_referents:
+                left, top, box_w, box_h = _crop_box(boxes, width, height)
+                canvas = image.crop((left, top, left + box_w, top + box_h))
+            else:
+                left, top = 0, 0
+                canvas = image.copy()
+            draw = ImageDraw.Draw(canvas)
             try:
                 font = ImageFont.load_default(size=13)
             except TypeError:  # Pillow < 10.1
@@ -251,7 +255,7 @@ def _crop_image(
                 label_top = max(0, y0 - 16)
                 draw.rectangle([x0, label_top, x0 + text_w + 6, label_top + 16], fill=colour)
                 draw.text((x0 + 3, label_top + 2), text, fill="#ffffff", font=font)
-            crop.save(out_path, format="JPEG", quality=85, optimize=True)
+            canvas.save(out_path, format="JPEG", quality=85, optimize=True)
     except (OSError, ValueError):
         return None
     return boxes
@@ -1020,6 +1024,7 @@ def render_gallery(
     examples_path: Path,
     stats: dict[str, Any] | None = None,
     metrics: dict[str, Any] | None = None,
+    crop_to_referents: bool = False,
 ) -> Path:
     images_dir = out_dir / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
@@ -1036,7 +1041,9 @@ def render_gallery(
         image_rel = ""
         if source_image.is_file():
             name = f"{index:03d}_{_slug(str(row.get('id') or index))}.jpg"
-            rendered = _crop_image(row, source_image, images_dir / name)
+            rendered = _crop_image(
+                row, source_image, images_dir / name, crop_to_referents=crop_to_referents
+            )
             if rendered is not None:
                 image_rel = f"images/{name}"
             else:
@@ -1772,6 +1779,7 @@ def visualize(
     metrics_path: str | Path | None = None,
     pdf: bool = False,
     pdf_path: str | Path | None = None,
+    crop: bool = False,
 ) -> dict[str, Any]:
     source = Path(examples_path)
     rows = tree_io.read_jsonl(source)
@@ -1809,6 +1817,7 @@ def visualize(
         examples_path=source,
         stats=stats,
         metrics=metrics,
+        crop_to_referents=crop,
     )
     summary = render_summary(sampled, destination, examples_path=source)
     pdf_out: Path | None = None
@@ -1854,6 +1863,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--pdf", action="store_true", help="also export gallery.pdf for sharing")
     parser.add_argument("--pdf-path", default=None, help="custom output path for PDF")
+    parser.add_argument(
+        "--crop",
+        action="store_true",
+        help="crop screenshot tightly around referents instead of showing full page",
+    )
     args = parser.parse_args(argv)
 
     result = visualize(
@@ -1868,6 +1882,7 @@ def main(argv: list[str] | None = None) -> int:
         metrics_path=args.metrics,
         pdf=args.pdf,
         pdf_path=args.pdf_path,
+        crop=args.crop,
     )
     print(f"[viz] {result['rows']} row(s) -> {result['gallery']}")
     print(f"[viz] summary -> {result['summary']}")
