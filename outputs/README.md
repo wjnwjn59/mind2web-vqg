@@ -21,7 +21,8 @@ outputs/
 │   ├── report.md / report.csv
 │   ├── manifest.json / suite.json
 │   ├── runs/<model>/<prompt>-runNN/   # raw per-run predictions + metrics
-│   └── consensus/{<model>,all}/        # self-consistency + cross-model consensus
+│   ├── consensus/{<model>,all}/        # self-consistency + cross-model consensus
+│   └── galleries/<model|all>/          # gallery.html: screenshots + questions + predictions
 ├── eda/<split>/             # written by `uv run m2w-eda`
 │   ├── eda.md               # element-type / target / yield tables + findings
 │   ├── eda.json             # the same numbers, machine-readable
@@ -111,13 +112,33 @@ times each. The folder keeps every raw run, then adds two combined views:
 
 `report.html` is self-contained (no server, no assets) and contains the model table,
 leaderboard, per-type tables, agreement statistics and the rows where the models
-disagreed. `report.md`/`report.csv` are the same numbers for a document/spreadsheet,
-and `m2w-bench-report --out-dir <folder>` rebuilds all three without loading a model.
+disagreed. It has **no images** by design: screenshots live in
+`galleries/<model>/gallery.html` (plus `galleries/all/` for cross-model consensus).
+The gallery is generated from each run's `predictions.jsonl`, contains only evaluated
+rows, and copies crop/full images into its own `images/` folder.
+
+`report.md`/`report.csv` are the same numbers for a document/spreadsheet, and
+`m2w-bench-report --out-dir <folder>` rebuilds all three without loading a model.
+To render (or re-render) galleries from an existing run without re-evaluating models:
+
+```bash
+uv run m2w-bench-report --out-dir outputs/bench_suite/<name> --gallery --gallery-per-type 3
+```
+
+`gallery: true` in the suite config (or `--gallery`) renders galleries during a suite
+run; `--no-gallery` skips them. `gallery_per_type` defaults to 3 (`0` = every row).
 
 Set `merge: true` (or pass `--merge`) to keep the models already in the folder and
 evaluate only the new names in the config; `manifest.json` then accumulates one entry
 per `(model, run)` with its own `settings` (`with_image`, prompt, sampling). Use
 `--no-merge` to re-run everything and overwrite the gallery.
+
+To change the condition of an **existing** model (for example text-only -> with
+screenshots), set its `model_options.<model>.with_image: true` and rerun with
+`--merge --replace-model <model>`. Only that model is re-evaluated; the other
+models and their manifest entries are kept. The model must still be listed in
+`models:`; old run folders with a different condition remain on disk but are no
+longer referenced by the report.
 
 ## Planned additions
 

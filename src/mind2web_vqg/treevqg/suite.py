@@ -95,8 +95,14 @@ class SuiteConfig:
     resume: bool = True
     #: Keep models already present in ``out_dir`` and only evaluate the new ones.
     merge: bool = False
+    #: With ``merge``, re-evaluate these models and replace their old runs.
+    #: Useful to change a model's condition (e.g. text-only -> with screenshots).
+    replace_models: list[str] = field(default_factory=list)
     out_dir: str | None = None
     name: str | None = None
+    #: Also render image galleries (gallery.html) from the suite predictions.
+    gallery: bool = False
+    gallery_per_type: int = 3
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> SuiteConfig:
@@ -106,6 +112,9 @@ class SuiteConfig:
         models = kwargs.get("models")
         if isinstance(models, str):
             kwargs["models"] = [models]
+        replace_models = kwargs.get("replace_models")
+        if isinstance(replace_models, str):
+            kwargs["replace_models"] = [replace_models]
         if kwargs.get("model_options") is None:
             kwargs.pop("model_options", None)
         return cls(**kwargs)
@@ -594,10 +603,30 @@ def run_suite(
     root.mkdir(parents=True, exist_ok=True)
 
     previous_config: SuiteConfig | None = None
+    replaced = set(config.replace_models)
+    if replaced and not config.merge:
+        raise ValueError("--replace-model requires --merge (or merge: true)")
+    unknown = sorted(replaced - set(config.models))
+    if unknown:
+        raise ValueError(
+            "--replace-model must name a model in models: " + ", ".join(unknown)
+        )
+
     previous_results: list[RunResult] = []
     if config.merge and (root / "manifest.json").is_file():
         previous_config, previous_results = _load_previous(root, rows)
         existing_models = list(dict.fromkeys(result.model for result in previous_results))
+        really_replaced = [
+            model
+            for model in config.models
+            if model in replaced and model in existing_models
+        ]
+        if really_replaced:
+            print("[suite] merge: replacing model(s): " + ", ".join(really_replaced))
+        previous_results = [
+            result for result in previous_results if result.model not in replaced
+        ]
+        existing_models = [model for model in existing_models if model not in replaced]
         run_models = [model for model in config.models if model not in existing_models]
         skipped = [model for model in config.models if model in existing_models]
         if skipped:
@@ -630,7 +659,7 @@ def run_suite(
                 model=backend,
                 model_name=model_name,
                 with_image=with_image,
-                resume=config.resume,
+                resume=config.resume and model_name not in replaced,
                 prompt_version=prompt_version,
                 run=run_index,
                 meta_extra={
@@ -667,7 +696,7 @@ def run_suite(
 
     if previous_config is not None:
         existing_models = list(dict.fromkeys(result.model for result in previous_results))
-        merged_models = [*existing_models, *run_models]
+        merged_models = list(dict.fromkeys([*config.models, *existing_models]))
         merged_options: dict[str, dict[str, Any]] = {}
         for model_name in existing_models:
             options = dict(previous_config.options(model_name))
@@ -681,14 +710,20 @@ def run_suite(
             models=merged_models,
             model_options=merged_options,
             runs=max(previous_config.runs, config.runs),
+            replace_models=[],
         )
         merged_results = [*previous_results, *results]
     else:
         report_config = config
         merged_results = results
 
-    entries = [_run_entry(result) for result in merged_results]
+    if report_config.replace_models:
+        report_config = replace(report_config, replace_models=[])
     order = {model: index for index, model in enumerate(report_config.models)}
+    merged_results.sort(
+        key=lambda result: (order.get(result.model, len(order)), result.run)
+    )
+    entries = [_run_entry(result) for result in merged_results]
     entries.sort(key=lambda entry: (order.get(entry["model"], len(order)), entry["run"]))
     manifest = {
         "generated_at": _now(),
@@ -700,7 +735,12 @@ def run_suite(
     }
     tree_io.write_json(report_config.to_dict(), root / "suite.json")
     tree_io.write_json(manifest, root / "manifest.json")
-    return build_bundle(report_config, rows, merged_results, root, examples=examples)
+    bundle = build_bundle(report_config, rows, merged_results, root, examples=examples)
+    if report_config.gallery:
+        bundle["galleries"] = build_galleries(
+            report_config, root, merged_results, examples
+        )
+    return bundle
 
 
 def load_results(
@@ -875,6 +915,85 @@ def build_bundle(
         "report_csv": str(root / "report.csv"),
         "examples": str(examples or default_examples_path(config)),
     }
+
+
+def build_galleries(
+    config: SuiteConfig,
+    root: Path,
+    results: list[RunResult],
+    examples: str | Path,
+    *,
+    per_type: int | None = None,
+) -> dict[str, str]:
+    """Render image galleries from the suite's predictions; returns label -> path."""
+    from mind2web_vqg.treevqg import visualize as viz
+
+    limit = config.gallery_per_type if per_type is None else per_type
+    source = Path(examples)
+    source_rows = tree_io.read_jsonl(source)
+    stats_source = source.with_name("stats.json")
+    stats_path = stats_source if stats_source.is_file() else None
+    grouped: dict[str, list[RunResult]] = defaultdict(list)
+    for result in results:
+        grouped[result.model].append(result)
+
+    galleries: dict[str, str] = {}
+
+    def render(label: str, destination: Path, predictions: Path, metrics: Path, title: str) -> None:
+        if not predictions.is_file():
+            print(f"[suite] gallery ({label}): no predictions, skipped")
+            return
+        predicted_ids = {str(row_id) for row_id in be.read_predictions(predictions)}
+        selected = [row for row in source_rows if str(row.get("id")) in predicted_ids]
+        if not selected:
+            print(f"[suite] gallery ({label}): no matching rows, skipped")
+            return
+        destination.mkdir(parents=True, exist_ok=True)
+        mini = destination / "examples.jsonl"
+        tree_io.write_jsonl(selected, mini)
+        viz.visualize(
+            mini,
+            out_dir=destination,
+            per_type=limit,
+            title=title,
+            stats_path=stats_path,
+            predictions_path=predictions,
+            metrics_path=metrics,
+            crop=True,
+        )
+        galleries[label] = str(destination / "gallery.html")
+        print(f"[suite] gallery ({label}) -> {galleries[label]}")
+
+    if config.combine == "consensus":
+        consensus_all = root / "consensus" / "all"
+        render(
+            "all",
+            root / "galleries" / "all",
+            consensus_all / "predictions.jsonl",
+            consensus_all / "metrics.json",
+            f"ALL consensus — {config.split}",
+        )
+
+    for model, group in grouped.items():
+        latest = max(group, key=lambda item: item.run)
+        predictions = latest.out_dir / "predictions.jsonl"
+        metrics = latest.out_dir / "metrics.json"
+        title = f"{model} — {config.split}"
+        if config.combine == "consensus":
+            consensus = root / "consensus" / slugify(model)
+            if (consensus / "predictions.jsonl").is_file():
+                predictions = consensus / "predictions.jsonl"
+                metrics = consensus / "metrics.json"
+                title = f"{model} (self-consistency) — {config.split}"
+        render(
+            model,
+            root / "galleries" / slugify(model),
+            predictions,
+            metrics,
+            title,
+        )
+
+    return galleries
 
 
 def _prediction_rows(
@@ -1365,8 +1484,11 @@ def _config_from_args(args: argparse.Namespace) -> SuiteConfig:
         "combine",
         "vote_threshold",
         "merge",
+        "replace_models",
         "out_dir",
         "name",
+        "gallery",
+        "gallery_per_type",
     ):
         value = getattr(args, key, None)
         if value is not None:
@@ -1423,7 +1545,34 @@ def main(argv: list[str] | None = None) -> int:
         action="store_false",
         help="re-evaluate every model and overwrite the gallery",
     )
+    parser.add_argument(
+        "--replace-model",
+        dest="replace_models",
+        action="append",
+        default=None,
+        metavar="MODEL",
+        help="with --merge, re-evaluate this model and replace its old runs",
+    )
     parser.add_argument("--quick", action="store_true", help="per-type 3, runs 1")
+    parser.add_argument(
+        "--gallery",
+        dest="gallery",
+        action="store_true",
+        default=None,
+        help="also render image galleries per model (and consensus/all)",
+    )
+    parser.add_argument(
+        "--no-gallery",
+        dest="gallery",
+        action="store_false",
+        help="skip image galleries",
+    )
+    parser.add_argument(
+        "--gallery-per-type",
+        type=int,
+        default=None,
+        help="rows per type in each gallery (default: 3)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the plan, load no model")
     parser.add_argument("--open", action="store_true", help="open report.html when done")
     args = parser.parse_args(argv)
@@ -1432,6 +1581,9 @@ def main(argv: list[str] | None = None) -> int:
     result = run_suite(config, dry_run=args.dry_run)
     if args.open and not args.dry_run:
         open_report(result["report_html"])
+        galleries = result.get("galleries") or {}
+        if galleries:
+            open_report(galleries.get("all") or next(iter(galleries.values())))
     return 0
 
 
@@ -1441,14 +1593,33 @@ def report_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Rebuild a TreeVQG-Bench suite report.")
     parser.add_argument("--out-dir", required=True, help="suite output folder")
     parser.add_argument("--examples", default=None, help="override the bench examples.jsonl")
+    parser.add_argument(
+        "--gallery",
+        action="store_true",
+        help="also re-render galleries/<model>/gallery.html (images + predictions)",
+    )
+    parser.add_argument("--gallery-per-type", type=int, default=None)
+    parser.add_argument(
+        "--open", action="store_true", help="open report.html (and the first gallery)"
+    )
     args = parser.parse_args(argv)
     root = Path(args.out_dir)
     config, rows, results, manifest = load_results(root)
+    examples = args.examples or manifest.get("examples") or default_examples_path(config)
     if args.examples:
         rows = select_rows(config, args.examples)
         for result in results:
             result.evaluation = be.score_predictions(rows, result.predictions)
-    build_bundle(config, rows, results, root, examples=args.examples or manifest.get("examples"))
+    bundle = build_bundle(config, rows, results, root, examples=examples)
+    galleries: dict[str, str] = {}
+    if args.gallery:
+        galleries = build_galleries(
+            config, root, results, examples, per_type=args.gallery_per_type
+        )
+    if args.open:
+        open_report(bundle["report_html"])
+        if galleries:
+            open_report(galleries.get("all") or next(iter(galleries.values())))
     return 0
 
 

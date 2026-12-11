@@ -305,6 +305,114 @@ def test_merge_keeps_existing_models_and_adds_only_the_new_one(
     assert "fake/a" in html and "fake/b" in html
 
 
+def test_gallery_flag_renders_model_and_consensus_galleries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    examples = tmp_path / "examples.jsonl"
+    examples.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
+    config = SuiteConfig(
+        models=["fake/a"],
+        runs=1,
+        examples=str(examples),
+        out_dir=str(tmp_path / "suite"),
+        per_type=None,
+        types=None,
+        temperature=0.7,
+        combine="consensus",
+        gallery=True,
+        gallery_per_type=2,
+    )
+
+    from mind2web_vqg.treevqg import visualize as viz
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_visualize(examples_path: str | Path, **kwargs: Any) -> dict[str, Any]:
+        calls.append({"examples": examples_path, **kwargs})
+        destination = Path(kwargs["out_dir"])
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / "gallery.html").write_text("gallery", encoding="utf-8")
+        return {"gallery": destination / "gallery.html"}
+
+    monkeypatch.setattr(viz, "visualize", fake_visualize)
+    bundle = run_suite(
+        config, model_factory=lambda name: FakeModel("Which section contains Add?")
+    )
+
+    assert len(calls) == 2
+    assert {Path(call["out_dir"]).name for call in calls} == {"all", "fake_a"}
+    assert all(call["per_type"] == 2 for call in calls)
+    for call in calls:
+        mini = Path(call["examples"])
+        assert mini.name == "examples.jsonl"
+        assert mini.parent == Path(call["out_dir"])
+        rows = [json.loads(line) for line in mini.read_text(encoding="utf-8").splitlines()]
+        assert [row["id"] for row in rows] == ["a:0"]
+    assert set(bundle["galleries"]) == {"all", "fake/a"}
+    assert all(path.endswith("gallery.html") for path in bundle["galleries"].values())
+
+
+def test_replace_model_reruns_only_that_model(tmp_path: Path) -> None:
+    examples = tmp_path / "examples.jsonl"
+    examples.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
+    root = tmp_path / "suite"
+    first = SuiteConfig(
+        models=["fake/a", "fake/b"],
+        runs=1,
+        examples=str(examples),
+        out_dir=str(root),
+        per_type=None,
+        types=None,
+        temperature=0.7,
+        combine="none",
+    )
+    run_suite(first, model_factory=lambda name: FakeModel("Which section contains Add?"))
+
+    calls: list[str] = []
+
+    def factory(name: str) -> FakeModel:
+        calls.append(name)
+        if name != "fake/a":
+            raise AssertionError(f"model {name} should not be loaded")
+        return FakeModel("Which section contains Search?")
+
+    second = replace(first, merge=True, replace_models=["fake/a"])
+    bundle = run_suite(second, model_factory=factory)
+
+    assert calls == ["fake/a"]
+    assert [summary["model"] for summary in bundle["models"]] == ["fake/a", "fake/b"]
+    _, _, results, manifest = load_results(root)
+    assert {result.model for result in results} == {"fake/a", "fake/b"}
+    assert len(manifest["runs"]) == 2
+    entry = next(item for item in manifest["runs"] if item["model"] == "fake/a")
+    predictions = [
+        json.loads(line)
+        for line in (Path(entry["dir"]) / "predictions.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert "Search" in predictions[0]["prediction"]
+    suite = json.loads((root / "suite.json").read_text(encoding="utf-8"))
+    assert suite["replace_models"] == []
+
+
+def test_replace_model_requires_merge(tmp_path: Path) -> None:
+    examples = tmp_path / "examples.jsonl"
+    examples.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
+    config = SuiteConfig(
+        models=["fake/a"],
+        runs=1,
+        examples=str(examples),
+        out_dir=str(tmp_path / "suite"),
+        per_type=None,
+        types=None,
+        temperature=0.7,
+        replace_models=["fake/a"],
+    )
+    with pytest.raises(ValueError, match="requires --merge"):
+        run_suite(config, model_factory=lambda name: FakeModel("Which section contains Add?"))
+
+
 def test_merge_refuses_a_different_row_set(tmp_path: Path) -> None:
     examples_a = tmp_path / "examples_a.jsonl"
     examples_a.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
@@ -325,6 +433,26 @@ def test_merge_refuses_a_different_row_set(tmp_path: Path) -> None:
     second = replace(first, models=["fake/b"], examples=str(examples_b), merge=True)
     with pytest.raises(ValueError, match="different row set"):
         run_suite(second, model_factory=lambda name: FakeModel("Which section holds Add?"))
+
+
+def test_merge_on_a_fresh_directory_runs_every_model(tmp_path: Path) -> None:
+    examples = tmp_path / "examples.jsonl"
+    examples.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
+    config = SuiteConfig(
+        models=["fake/a"],
+        runs=1,
+        examples=str(examples),
+        out_dir=str(tmp_path / "suite"),
+        per_type=None,
+        types=None,
+        temperature=0.7,
+        merge=True,
+    )
+    bundle = run_suite(
+        config, model_factory=lambda name: FakeModel("Which section contains Add?")
+    )
+    assert [summary["model"] for summary in bundle["models"]] == ["fake/a"]
+    assert (tmp_path / "suite" / "manifest.json").is_file()
 
 
 def test_merge_with_no_new_models_rebuilds_without_loading_a_model(

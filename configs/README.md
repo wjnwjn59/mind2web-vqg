@@ -100,6 +100,8 @@ Read by `treevqg/suite.py`. Every field can be overridden on the command line.
 | `vote_threshold` | token-Jaccard needed for two questions to join one cluster |
 | `resume` | keep finished `(model, run)` predictions |
 | `merge` | keep models already in `out_dir`, evaluate only the new ones, then rebuild the gallery; `--no-merge` forces a full re-run |
+| `replace_models` / `--replace-model` | with `merge`, re-evaluate these existing models and replace their runs (e.g. change `with_image`); model must be in `models:` |
+| `gallery` / `gallery_per_type` | also render `galleries/<model>/gallery.html` (images + predictions); rows per type, 0 = all |
 | `out_dir` / `name` | output folder (default `outputs/bench_suite/<name-or-split>`) |
 
 ## Creating your own config
