@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from mind2web_vqg.treevqg import bench_eval as be
 from mind2web_vqg.treevqg.suite import (
     Candidate,
@@ -244,6 +246,143 @@ def test_config_from_dict_accepts_a_single_model() -> None:
     config = SuiteConfig.from_dict({"models": "api/gpt-4o-mini", "runs": 2})
     assert config.models == ["api/gpt-4o-mini"]
     config.validate()
+
+
+def test_model_options_override_the_global_condition() -> None:
+    config = SuiteConfig.from_dict(
+        {
+            "models": ["api/a", "api/b"],
+            "with_image": True,
+            "prompt": "v2",
+            "model_options": {
+                "api/b": {"with_image": False, "prompt": "v1"},
+            },
+        }
+    )
+    assert config.with_image_for("api/a") is True
+    assert config.with_image_for("api/b") is False
+    assert config.prompt_for("api/a") == "v2"
+    assert config.prompt_for("api/b") == "v1"
+    config.validate()
+
+
+def test_model_options_resolve_the_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GROQ_TEST_KEY", "gsk_test")
+    config = SuiteConfig(
+        models=["api/qwen/qwen3.8-27b"],
+        model_options={
+            "api/qwen/qwen3.8-27b": {
+                "base_url": "https://api.groq.com/openai/v1",
+                "api_key_env": "GROQ_TEST_KEY",
+            }
+        },
+    )
+    assert config.api_base_url("api/qwen/qwen3.8-27b") == "https://api.groq.com/openai/v1"
+    assert config.api_key("api/qwen/qwen3.8-27b") == "gsk_test"
+    assert config.api_key("api/other") is None
+
+
+def test_model_options_require_the_named_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("MISSING_GROQ_KEY", raising=False)
+    config = SuiteConfig(
+        models=["api/a"],
+        model_options={"api/a": {"api_key_env": "MISSING_GROQ_KEY"}},
+    )
+    with pytest.raises(ValueError, match="MISSING_GROQ_KEY"):
+        config.api_key("api/a")
+
+
+def test_model_options_reject_an_unknown_prompt() -> None:
+    config = SuiteConfig(
+        models=["api/a"], model_options={"api/a": {"prompt": "v9"}}
+    )
+    with pytest.raises(ValueError, match="prompt"):
+        config.validate()
+
+
+def test_default_factory_passes_per_model_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mind2web_vqg.treevqg import suite as suite_mod
+
+    captured: dict[str, dict[str, Any]] = {}
+
+    def fake_load_model(name: str, **kwargs: Any) -> Any:
+        captured[name] = kwargs
+        return FakeModel("x")
+
+    monkeypatch.setattr(be, "load_model", fake_load_model)
+    config = SuiteConfig(
+        models=["api/qwen/qwen3.8-27b"],
+        model_options={
+            "api/qwen/qwen3.8-27b": {
+                "base_url": "https://api.groq.com/openai/v1",
+                "api_key_env": "GROQ_TEST_KEY",
+            }
+        },
+    )
+    monkeypatch.setenv("GROQ_TEST_KEY", "gsk_test")
+    suite_mod._default_factory(config)("api/qwen/qwen3.8-27b")
+    assert captured["api/qwen/qwen3.8-27b"]["base_url"] == "https://api.groq.com/openai/v1"
+    assert captured["api/qwen/qwen3.8-27b"]["api_key"] == "gsk_test"
+
+
+def test_load_model_forwards_provider_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    import mind2web_vqg.models as models
+
+    captured: dict[str, Any] = {}
+
+    def fake_build_model(name: str, **kwargs: Any) -> Any:
+        captured.update({"name": name, **kwargs})
+        return FakeModel("x")
+
+    monkeypatch.setattr(models, "build_model", fake_build_model)
+    be.load_model(
+        "api/qwen/qwen3.8-27b",
+        max_new_tokens=64,
+        base_url="https://api.groq.com/openai/v1",
+        api_key="gsk_test",
+    )
+    assert captured["name"] == "api/qwen/qwen3.8-27b"
+    assert captured["base_url"] == "https://api.groq.com/openai/v1"
+    assert captured["api_key"] == "gsk_test"
+    assert captured["max_tokens"] == 64
+
+
+def test_run_suite_applies_per_model_condition(tmp_path: Path) -> None:
+    examples = tmp_path / "examples.jsonl"
+    examples.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
+    config = SuiteConfig(
+        models=["fake/a", "fake/b"],
+        model_options={
+            "fake/a": {"with_image": True, "prompt": "v2"},
+            "fake/b": {"with_image": False, "prompt": "v1"},
+        },
+        with_image=False,
+        prompt="v1",
+        runs=1,
+        examples=str(examples),
+        out_dir=str(tmp_path / "suite"),
+        per_type=None,
+        types=None,
+        temperature=0.7,
+        seed=7,
+    )
+    replies = {
+        "fake/a": "Which section contains the Add button?",
+        "fake/b": 'What text is written on the "Add" button?',
+    }
+    bundle = run_suite(config, model_factory=lambda name: FakeModel(replies[name]))
+
+    by_model = {result.model: result for result in bundle["results"]}
+    assert by_model["fake/a"].evaluation["settings"]["with_image"] is True
+    assert by_model["fake/a"].evaluation["settings"]["prompt_version"] == "v2"
+    assert by_model["fake/b"].evaluation["settings"]["with_image"] is False
+    assert by_model["fake/b"].evaluation["settings"]["prompt_version"] == "v1"
+    assert "-img-" in by_model["fake/a"].out_dir.name
+    assert "-txt-" in by_model["fake/b"].out_dir.name
 
 
 def test_dry_run_needs_no_model(tmp_path: Path) -> None:

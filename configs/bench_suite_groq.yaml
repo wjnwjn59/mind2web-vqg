@@ -1,0 +1,62 @@
+# Groq free tier: compare one vision model with two text-only models in one suite.
+#
+# Setup (once):
+#   uv sync --extra api
+#   # put this in .env, then pass --env-file .env
+#   GROQ_API_KEY=gsk_...
+#
+# Run:
+#   uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite \
+#       --config configs/bench_suite_groq.yaml --open
+#
+# Free-tier limits (Dec 2026): 30 req/min, 1K req/day, 8K tokens/min, 200K tokens/day.
+# One image counts as ~2048 input tokens, so start with `per_type: 2` and `runs: 1`.
+# Only `qwen/qwen3.8-27b` reads images; the gpt-oss models are text-only.
+# Add an OpenAI row by adding `OPENAI_API_KEY` to .env and another model_options entry
+# with `base_url: https://api.openai.com/v1` and `api_key_env: OPENAI_API_KEY`.
+
+split: test_task
+examples: null
+types: null
+per_type: 2               # 2 x 6 types = 12 rows per model
+limit: null
+
+with_image: false         # default; individual models override this below
+prompt: v2
+max_new_tokens: 128       # qwen3.8 defaults to no thinking, but keep headroom
+load_in_4bit: false
+max_pixels: null
+
+models:
+  - api/qwen/qwen3.8-27b          # vision: reads the screenshot
+  - api/openai/gpt-oss-120b       # text-only: tree outline only
+  - api/openai/gpt-oss-20b        # text-only: tree outline only
+
+model_options:
+  api/qwen/qwen3.8-27b:
+    with_image: true
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+  api/openai/gpt-oss-120b:
+    with_image: false
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+  api/openai/gpt-oss-20b:
+    with_image: false
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+
+runs: 1                   # keep 1 on the free tier; raise once you know the quota
+temperature: 0.7
+top_p: 0.95
+seed: 13
+
+# These models run different conditions (vision vs text-only), so the per-model
+# leaderboard is the comparison. Consensus is only meaningful within one condition;
+# switch to `consensus` when every model shares `with_image`/`prompt`.
+combine: none
+vote_threshold: 0.5
+
+resume: true
+out_dir: null
+name: groq_free

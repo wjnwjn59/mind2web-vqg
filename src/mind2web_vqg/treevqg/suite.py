@@ -32,6 +32,7 @@ import argparse
 import csv
 import html
 import json
+import os
 import re
 import statistics
 import sys
@@ -72,6 +73,9 @@ class SuiteConfig:
     """Everything one suite run needs; mirrors ``configs/bench_suite.yaml``."""
 
     models: list[str] = field(default_factory=lambda: [be.DEFAULT_MODEL])
+    #: Per-model overrides, keyed by the exact model string.  Supported keys:
+    #: ``with_image`` (bool), ``prompt`` (v1/v2), ``base_url`` and ``api_key_env``.
+    model_options: dict[str, dict[str, Any]] = field(default_factory=dict)
     runs: int = 1
     split: str = "test_task"
     examples: str | None = None
@@ -100,10 +104,40 @@ class SuiteConfig:
         models = kwargs.get("models")
         if isinstance(models, str):
             kwargs["models"] = [models]
+        if kwargs.get("model_options") is None:
+            kwargs.pop("model_options", None)
         return cls(**kwargs)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    def options(self, model: str) -> dict[str, Any]:
+        """Overrides for one model (empty when nothing was configured)."""
+        value = self.model_options.get(model)
+        return dict(value) if isinstance(value, dict) else {}
+
+    def with_image_for(self, model: str) -> bool:
+        return bool(self.options(model).get("with_image", self.with_image))
+
+    def prompt_for(self, model: str) -> str:
+        return str(self.options(model).get("prompt") or self.prompt)
+
+    def api_base_url(self, model: str) -> str | None:
+        value = self.options(model).get("base_url")
+        return str(value) if value else None
+
+    def api_key(self, model: str) -> str | None:
+        env_name = self.options(model).get("api_key_env")
+        if not env_name:
+            return None
+        name = str(env_name)
+        key = os.environ.get(name)
+        if not key:
+            raise ValueError(
+                f"model {model!r} expects {name}, but it is not set; "
+                "put it in .env and run with --env-file .env"
+            )
+        return key
 
     def validate(self) -> None:
         if not self.models:
@@ -117,6 +151,14 @@ class SuiteConfig:
         unknown = sorted(set(self.types or []) - set(TYPES))
         if unknown:
             raise ValueError(f"unknown type(s): {unknown}; choose from {list(TYPES)}")
+        for model, options in self.model_options.items():
+            if not isinstance(options, dict):
+                raise ValueError(f"model_options[{model!r}] must be a mapping")
+            prompt = options.get("prompt")
+            if prompt is not None and prompt not in be.PROMPT_VERSIONS:
+                raise ValueError(
+                    f"model_options[{model!r}].prompt must be one of {be.PROMPT_VERSIONS}"
+                )
 
 
 @dataclass
@@ -181,7 +223,10 @@ def select_rows(config: SuiteConfig, path: str | Path | None = None) -> list[dic
 
 
 def run_dir(root: Path, config: SuiteConfig, model: str, run: int) -> Path:
-    sample = f"{config.prompt}-run{run:02d}-t{config.temperature:.2f}"
+    condition = "img" if config.with_image_for(model) else "txt"
+    sample = (
+        f"{config.prompt_for(model)}-{condition}-run{run:02d}-t{config.temperature:.2f}"
+    )
     return root / "runs" / slugify(model) / sample
 
 
@@ -465,6 +510,8 @@ def _default_factory(config: SuiteConfig) -> Callable[[str], Any]:
             temperature=config.temperature,
             top_p=config.top_p,
             seed=config.seed,
+            base_url=config.api_base_url(name),
+            api_key=config.api_key(name),
         )
 
     return factory
@@ -492,14 +539,22 @@ def run_suite(
     if dry_run:
         print(f"[suite] examples: {examples}")
         print(f"[suite] rows: {len(rows)} | types: {config.types or list(TYPES)}")
-        print(f"[suite] prompt: {config.prompt} | screenshot: {config.with_image}")
+        print(
+            f"[suite] default prompt/screenshot: {config.prompt}/{config.with_image}"
+        )
         print(f"[suite] models ({len(config.models)}):")
         for model in config.models:
-            print(f"  - {model}")
+            print(
+                f"  - {model} | prompt={config.prompt_for(model)} "
+                f"| screenshot={config.with_image_for(model)}"
+            )
         print(f"[suite] runs per model: {config.runs} | temperature: {config.temperature}")
         print(f"[suite] output: {root}")
+        first = config.models[0]
         sample = be.build_prompt(
-            rows[0], with_image=config.with_image, prompt_version=config.prompt
+            rows[0],
+            with_image=config.with_image_for(first),
+            prompt_version=config.prompt_for(first),
         )
         print("\n--- first prompt ---\n" + sample[:2500])
         return {"dry_run": True, "rows": len(rows), "output": str(root)}
@@ -509,6 +564,8 @@ def run_suite(
     results: list[RunResult] = []
 
     for model_name in config.models:
+        with_image = config.with_image_for(model_name)
+        prompt_version = config.prompt_for(model_name)
         backend = factory(model_name)
         for run_index in range(1, config.runs + 1):
             seed = None if config.seed is None else int(config.seed) + run_index - 1
@@ -520,9 +577,9 @@ def run_suite(
                 out_dir=destination,
                 model=backend,
                 model_name=model_name,
-                with_image=config.with_image,
+                with_image=with_image,
                 resume=config.resume,
-                prompt_version=config.prompt,
+                prompt_version=prompt_version,
                 run=run_index,
                 meta_extra={
                     "temperature": config.temperature,
@@ -537,11 +594,11 @@ def run_suite(
                 "model": model_name,
                 "run": run_index,
                 "examples": str(examples),
-                "with_image": config.with_image,
+                "with_image": with_image,
                 "types": list(config.types or TYPES),
                 "per_type": config.per_type,
                 "limit": config.limit,
-                "prompt_version": config.prompt,
+                "prompt_version": prompt_version,
                 "temperature": config.temperature,
                 "top_p": config.top_p,
                 "seed": seed,
@@ -594,9 +651,12 @@ def load_results(
         directory = Path(entry["dir"])
         predictions = be.read_predictions(directory / "predictions.jsonl")
         evaluation = be.score_predictions(rows, predictions)
+        model_name = str(entry.get("model"))
         evaluation["settings"] = config.to_dict() | {
-            "model": entry.get("model"),
+            "model": model_name,
             "run": entry.get("run"),
+            "with_image": config.with_image_for(model_name),
+            "prompt_version": config.prompt_for(model_name),
         }
         results.append(
             RunResult(

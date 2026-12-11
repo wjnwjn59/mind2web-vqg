@@ -744,6 +744,8 @@ def load_model(
     temperature: float = 0.0,
     top_p: float = 1.0,
     seed: int | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
 ) -> Any:
     """Build a backend from :mod:`mind2web_vqg.models` (imports torch only here)."""
     from mind2web_vqg.models import build_model
@@ -757,6 +759,10 @@ def load_model(
             "top_p": top_p,
             "seed": seed,
         }
+        if base_url:
+            kwargs["base_url"] = base_url
+        if api_key:
+            kwargs["api_key"] = api_key
     elif resolved.startswith("hf/"):
         kwargs = {
             "max_new_tokens": max_new_tokens,

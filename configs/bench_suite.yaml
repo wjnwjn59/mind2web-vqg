@@ -28,6 +28,22 @@ models:
   - api/gpt-4o-mini
   - vlm/Qwen/Qwen2.5-VL-7B-Instruct
 
+# Optional per-model overrides, keyed by the exact model string above:
+#   with_image: bool      # overrides the global `with_image`
+#   prompt: v1|v2         # overrides the global `prompt`
+#   base_url: ...         # OpenAI-compatible endpoint for this model
+#   api_key_env: NAME     # env var holding this model's key (read from .env)
+# Example (compare Groq's vision model with its text-only models in one run):
+# model_options:
+#   api/qwen/qwen3.8-27b:
+#     with_image: true
+#     base_url: https://api.groq.com/openai/v1
+#     api_key_env: GROQ_API_KEY
+#   api/openai/gpt-oss-120b:
+#     with_image: false
+#     base_url: https://api.groq.com/openai/v1
+#     api_key_env: GROQ_API_KEY
+
 runs: 3                   # samples per model; keep 1 to save time
 temperature: 0.7          # >0 enables sampling, so runs actually differ
 top_p: 0.95

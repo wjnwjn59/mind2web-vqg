@@ -29,7 +29,9 @@ class APIModel(QuestionGenerator):
     Requires ``OPENAI_API_KEY`` (see ``.env.example``). Install: ``uv sync --extra api``.
 
     For a local server, leave ``OPENAI_API_KEY`` empty and set
-    ``OPENAI_BASE_URL=http://localhost:8000/v1``.
+    ``OPENAI_BASE_URL=http://localhost:8000/v1``.  The suite can also pass
+    ``base_url`` / ``api_key`` explicitly, which is how one run compares models from
+    different OpenAI-compatible providers (Groq, OpenAI, a local server, ...).
     """
 
     def __init__(
@@ -42,12 +44,14 @@ class APIModel(QuestionGenerator):
         extra_body: dict | None = None,
         top_p: float = 1.0,
         seed: int | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
     ) -> None:
         from openai import OpenAI  # lazy import so the `api` extra is optional
 
         self.client = OpenAI(
-            api_key=os.environ.get("OPENAI_API_KEY") or "EMPTY",
-            base_url=os.environ.get("OPENAI_BASE_URL") or None,
+            api_key=api_key or os.environ.get("OPENAI_API_KEY") or "EMPTY",
+            base_url=base_url or os.environ.get("OPENAI_BASE_URL") or None,
         )
         self.model = model
         self.temperature = temperature
