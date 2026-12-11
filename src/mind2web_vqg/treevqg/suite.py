@@ -93,6 +93,8 @@ class SuiteConfig:
     combine: str = "consensus"
     vote_threshold: float = 0.6
     resume: bool = True
+    #: Keep models already present in ``out_dir`` and only evaluate the new ones.
+    merge: bool = False
     out_dir: str | None = None
     name: str | None = None
 
@@ -228,6 +230,36 @@ def run_dir(root: Path, config: SuiteConfig, model: str, run: int) -> Path:
         f"{config.prompt_for(model)}-{condition}-run{run:02d}-t{config.temperature:.2f}"
     )
     return root / "runs" / slugify(model) / sample
+
+
+def _row_ids(rows: list[dict[str, Any]]) -> list[str]:
+    return [str(row.get("id")) for row in rows]
+
+
+def _manifest_settings(result: RunResult) -> dict[str, Any]:
+    """Only the per-run knobs that must survive a gallery merge."""
+    settings = result.evaluation.get("settings", {})
+    keys = (
+        "with_image",
+        "prompt_version",
+        "temperature",
+        "top_p",
+        "seed",
+        "max_new_tokens",
+        "split",
+    )
+    return {key: settings[key] for key in keys if key in settings}
+
+
+def _run_entry(result: RunResult) -> dict[str, Any]:
+    return {
+        "model": result.model,
+        "run": result.run,
+        "dir": str(result.out_dir),
+        "metrics": str(result.out_dir / "metrics.json"),
+        "predictions": str(result.out_dir / "predictions.jsonl"),
+        "settings": _manifest_settings(result),
+    }
 
 
 def _mean(values: Iterable[float]) -> float:
@@ -560,10 +592,30 @@ def run_suite(
         return {"dry_run": True, "rows": len(rows), "output": str(root)}
 
     root.mkdir(parents=True, exist_ok=True)
+
+    previous_config: SuiteConfig | None = None
+    previous_results: list[RunResult] = []
+    if config.merge and (root / "manifest.json").is_file():
+        previous_config, previous_results = _load_previous(root, rows)
+        existing_models = list(dict.fromkeys(result.model for result in previous_results))
+        run_models = [model for model in config.models if model not in existing_models]
+        skipped = [model for model in config.models if model in existing_models]
+        if skipped:
+            print(
+                "[suite] merge: keeping already-evaluated model(s): "
+                + ", ".join(skipped)
+            )
+        if run_models:
+            print("[suite] merge: evaluating new model(s): " + ", ".join(run_models))
+        else:
+            print("[suite] merge: no new models; rebuilding the report from disk")
+    else:
+        run_models = list(config.models)
+
     factory = model_factory or _default_factory(config)
     results: list[RunResult] = []
 
-    for model_name in config.models:
+    for model_name in run_models:
         with_image = config.with_image_for(model_name)
         prompt_version = config.prompt_for(model_name)
         backend = factory(model_name)
@@ -602,6 +654,7 @@ def run_suite(
                 "temperature": config.temperature,
                 "top_p": config.top_p,
                 "seed": seed,
+                "max_new_tokens": config.max_new_tokens,
                 "predictions": str(predictions_path),
             }
             evaluation["settings"] = settings
@@ -612,26 +665,42 @@ def run_suite(
             )
             results.append(RunResult(model_name, run_index, destination, predictions, evaluation))
 
+    if previous_config is not None:
+        existing_models = list(dict.fromkeys(result.model for result in previous_results))
+        merged_models = [*existing_models, *run_models]
+        merged_options: dict[str, dict[str, Any]] = {}
+        for model_name in existing_models:
+            options = dict(previous_config.options(model_name))
+            options.setdefault("with_image", previous_config.with_image_for(model_name))
+            options.setdefault("prompt", previous_config.prompt_for(model_name))
+            merged_options[model_name] = options
+        for model_name in run_models:
+            merged_options[model_name] = dict(config.options(model_name))
+        report_config = replace(
+            config,
+            models=merged_models,
+            model_options=merged_options,
+            runs=max(previous_config.runs, config.runs),
+        )
+        merged_results = [*previous_results, *results]
+    else:
+        report_config = config
+        merged_results = results
+
+    entries = [_run_entry(result) for result in merged_results]
+    order = {model: index for index, model in enumerate(report_config.models)}
+    entries.sort(key=lambda entry: (order.get(entry["model"], len(order)), entry["run"]))
     manifest = {
         "generated_at": _now(),
-        "config": config.to_dict(),
+        "config": report_config.to_dict(),
         "examples": str(examples),
         "rows": len(rows),
         "output": str(root),
-        "runs": [
-            {
-                "model": result.model,
-                "run": result.run,
-                "dir": str(result.out_dir),
-                "metrics": str(result.out_dir / "metrics.json"),
-                "predictions": str(result.out_dir / "predictions.jsonl"),
-            }
-            for result in results
-        ],
+        "runs": entries,
     }
-    tree_io.write_json(config.to_dict(), root / "suite.json")
+    tree_io.write_json(report_config.to_dict(), root / "suite.json")
     tree_io.write_json(manifest, root / "manifest.json")
-    return build_bundle(config, rows, results, root, examples=examples)
+    return build_bundle(report_config, rows, merged_results, root, examples=examples)
 
 
 def load_results(
@@ -652,12 +721,17 @@ def load_results(
         predictions = be.read_predictions(directory / "predictions.jsonl")
         evaluation = be.score_predictions(rows, predictions)
         model_name = str(entry.get("model"))
-        evaluation["settings"] = config.to_dict() | {
+        settings = config.to_dict() | {
             "model": model_name,
             "run": entry.get("run"),
             "with_image": config.with_image_for(model_name),
             "prompt_version": config.prompt_for(model_name),
         }
+        entry_settings = entry.get("settings")
+        if isinstance(entry_settings, dict):
+            settings.update(entry_settings)
+            settings.update({"model": model_name, "run": entry.get("run")})
+        evaluation["settings"] = settings
         results.append(
             RunResult(
                 model=str(entry.get("model")),
@@ -668,6 +742,19 @@ def load_results(
             )
         )
     return config, rows, results, manifest
+
+
+def _load_previous(
+    root: Path, rows: list[dict[str, Any]]
+) -> tuple[SuiteConfig, list[RunResult]]:
+    """Load the models already in ``root``, refusing a different row set."""
+    previous_config, previous_rows, previous_results, _ = load_results(root)
+    if _row_ids(previous_rows) != _row_ids(rows):
+        raise ValueError(
+            "cannot merge: the existing gallery was evaluated on a different row set. "
+            "Use a new --out-dir, or match split/types/per_type/limit."
+        )
+    return previous_config, previous_results
 
 
 # --------------------------------------------------------------------------- #
@@ -807,6 +894,25 @@ def _metric_cells(summary: dict[str, Any]) -> list[str]:
     return cells
 
 
+def _model_rows(
+    config: SuiteConfig, results: list[RunResult]
+) -> list[list[str]]:
+    """One row per model, including the condition it was evaluated under."""
+    counts: dict[str, int] = defaultdict(int)
+    for result in results:
+        counts[result.model] += 1
+    models = list(dict.fromkeys([*config.models, *(result.model for result in results)]))
+    return [
+        [
+            model,
+            str(counts.get(model, 0)),
+            "yes" if config.with_image_for(model) else "no",
+            config.prompt_for(model),
+        ]
+        for model in models
+    ]
+
+
 def _leaderboard_rows(
     global_summaries: list[dict[str, Any]],
     self_consensus: dict[str, dict[str, Any]],
@@ -843,10 +949,19 @@ def render_markdown(
         f"# TreeVQG-Bench suite — `{config.split}`",
         "",
         f"- rows: **{len(rows)}** · models: **{len(config.models)}** · "
-        f"runs/model: **{config.runs}** · prompt: **{config.prompt}**",
-        f"- screenshot: {'yes' if config.with_image else 'no'} · "
+        f"runs/model: **{config.runs}** · default prompt: **{config.prompt}**",
+        f"- default screenshot: {'yes' if config.with_image else 'no'} · "
         f"temperature: {config.temperature} · combine: {config.combine}",
         f"- generated: {_now()}",
+        "",
+        "## Models",
+        "",
+        "| model | runs | screenshot | prompt |",
+        "| --- | ---: | :---: | --- |",
+    ]
+    for model, runs, screenshot, prompt in _model_rows(config, results):
+        lines.append(f"| `{model}` | {runs} | {screenshot} | `{prompt}` |")
+    lines += [
         "",
         "## Leaderboard (mean ± std across runs)",
         "",
@@ -998,6 +1113,10 @@ def render_html(
         table_rows,
         bars={"asks_rate", "shape_ok_rate", "referent_coverage", "answer_leak"},
     )
+    models_table = _html_table(
+        ["model", "runs", "screenshot", "prompt"],
+        _model_rows(config, results),
+    )
 
     type_rows: list[list[str]] = []
     for summary in global_summaries:
@@ -1078,11 +1197,14 @@ footer {{ margin-top: 32px; color: #57606a; font-size: .85rem; }}
 <h1>TreeVQG-Bench suite</h1>
 <div class="meta">split <code>{_esc(config.split)}</code> · rows <b>{len(rows)}</b> ·
 models <b>{len(config.models)}</b> · runs/model <b>{config.runs}</b> ·
-prompt <b>{_esc(config.prompt)}</b> ·
-screenshot <b>{'yes' if config.with_image else 'no'}</b> ·
+default prompt <b>{_esc(config.prompt)}</b> ·
+default screenshot <b>{'yes' if config.with_image else 'no'}</b> ·
 temperature <b>{config.temperature}</b> ·
 combine <b>{_esc(config.combine)}</b></div>
 <div class="meta">generated {_esc(_now())}</div>
+
+<h2>Models</h2>
+{models_table}
 
 <h2>Combined model</h2>
 <div class="summary">{metric_cards}</div>
@@ -1242,6 +1364,7 @@ def _config_from_args(args: argparse.Namespace) -> SuiteConfig:
         "max_pixels",
         "combine",
         "vote_threshold",
+        "merge",
         "out_dir",
         "name",
     ):
@@ -1287,6 +1410,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", default=None)
     parser.add_argument("--name", default=None)
     parser.add_argument("--no-resume", action="store_true")
+    parser.add_argument(
+        "--merge",
+        dest="merge",
+        action="store_true",
+        default=None,
+        help="keep models already in --out-dir and only evaluate the new ones",
+    )
+    parser.add_argument(
+        "--no-merge",
+        dest="merge",
+        action="store_false",
+        help="re-evaluate every model and overwrite the gallery",
+    )
     parser.add_argument("--quick", action="store_true", help="per-type 3, runs 1")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, load no model")
     parser.add_argument("--open", action="store_true", help="open report.html when done")

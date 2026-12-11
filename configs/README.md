@@ -99,6 +99,7 @@ Read by `treevqg/suite.py`. Every field can be overridden on the command line.
 | `combine` | `consensus` = self-consistency per model + cross-model vote, `none` = metrics only |
 | `vote_threshold` | token-Jaccard needed for two questions to join one cluster |
 | `resume` | keep finished `(model, run)` predictions |
+| `merge` | keep models already in `out_dir`, evaluate only the new ones, then rebuild the gallery; `--no-merge` forces a full re-run |
 | `out_dir` / `name` | output folder (default `outputs/bench_suite/<name-or-split>`) |
 
 ## Creating your own config

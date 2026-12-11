@@ -58,5 +58,8 @@ combine: none
 vote_threshold: 0.5
 
 resume: true
+# Add a new model to `models:` and rerun: existing models in the same out_dir are
+# kept, only the new one is evaluated. Use `--no-merge` to re-run everything.
+merge: true
 out_dir: null
 name: groq_free

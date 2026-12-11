@@ -53,5 +53,6 @@ combine: consensus        # consensus = self-consistency + cross-model vote
 vote_threshold: 0.6       # token-Jaccard needed to join a consensus cluster
 
 resume: true              # keep finished (model, run) predictions
+merge: false              # true = keep existing models, evaluate only new ones
 out_dir: null             # null -> outputs/bench_suite/<name-or-split>
 name: null

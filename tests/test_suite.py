@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -240,6 +241,114 @@ def test_run_suite_writes_reports_and_consensus(tmp_path: Path) -> None:
     assert len(loaded_rows) == 2
     assert len(results) == 4
     assert manifest["rows"] == 2
+
+
+def test_merge_keeps_existing_models_and_adds_only_the_new_one(
+    tmp_path: Path,
+) -> None:
+    examples = tmp_path / "examples.jsonl"
+    examples.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
+    root = tmp_path / "suite"
+    first = SuiteConfig(
+        models=["fake/a"],
+        runs=1,
+        examples=str(examples),
+        out_dir=str(root),
+        per_type=None,
+        types=None,
+        with_image=True,
+        prompt="v2",
+        temperature=0.7,
+        seed=7,
+    )
+    run_suite(first, model_factory=lambda name: FakeModel("Which section contains Add?"))
+
+    second = SuiteConfig(
+        models=["fake/a", "fake/b"],
+        runs=1,
+        examples=str(examples),
+        out_dir=str(root),
+        per_type=None,
+        types=None,
+        with_image=False,
+        prompt="v1",
+        temperature=0.7,
+        seed=7,
+        merge=True,
+    )
+    calls: list[str] = []
+
+    def factory(name: str) -> FakeModel:
+        calls.append(name)
+        return FakeModel('What text is written on the "Add" button?')
+
+    bundle = run_suite(second, model_factory=factory)
+
+    assert calls == ["fake/b"]
+    assert [summary["model"] for summary in bundle["models"]] == ["fake/a", "fake/b"]
+    loaded_config, _, results, manifest = load_results(root)
+    assert loaded_config.models == ["fake/a", "fake/b"]
+    by_model = {result.model: result for result in results}
+    assert by_model["fake/a"].evaluation["settings"]["with_image"] is True
+    assert by_model["fake/a"].evaluation["settings"]["prompt_version"] == "v2"
+    assert by_model["fake/b"].evaluation["settings"]["with_image"] is False
+    assert by_model["fake/b"].evaluation["settings"]["prompt_version"] == "v1"
+    assert loaded_config.with_image_for("fake/a") is True
+    assert loaded_config.prompt_for("fake/a") == "v2"
+    assert loaded_config.with_image_for("fake/b") is False
+    assert loaded_config.prompt_for("fake/b") == "v1"
+    assert len(manifest["runs"]) == 2
+    assert all("settings" in entry for entry in manifest["runs"])
+
+    html = (root / "report.html").read_text(encoding="utf-8")
+    assert "<h2>Models</h2>" in html
+    assert "fake/a" in html and "fake/b" in html
+
+
+def test_merge_refuses_a_different_row_set(tmp_path: Path) -> None:
+    examples_a = tmp_path / "examples_a.jsonl"
+    examples_a.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
+    examples_b = tmp_path / "examples_b.jsonl"
+    examples_b.write_text(json.dumps(_row("b:0")) + "\n", encoding="utf-8")
+    root = tmp_path / "suite"
+    first = SuiteConfig(
+        models=["fake/a"],
+        runs=1,
+        examples=str(examples_a),
+        out_dir=str(root),
+        per_type=None,
+        types=None,
+        temperature=0.7,
+    )
+    run_suite(first, model_factory=lambda name: FakeModel("Which section contains Add?"))
+
+    second = replace(first, models=["fake/b"], examples=str(examples_b), merge=True)
+    with pytest.raises(ValueError, match="different row set"):
+        run_suite(second, model_factory=lambda name: FakeModel("Which section holds Add?"))
+
+
+def test_merge_with_no_new_models_rebuilds_without_loading_a_model(
+    tmp_path: Path,
+) -> None:
+    examples = tmp_path / "examples.jsonl"
+    examples.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
+    first = SuiteConfig(
+        models=["fake/a"],
+        runs=1,
+        examples=str(examples),
+        out_dir=str(tmp_path / "suite"),
+        per_type=None,
+        types=None,
+        temperature=0.7,
+    )
+    run_suite(first, model_factory=lambda name: FakeModel("Which section contains Add?"))
+
+    def factory(name: str) -> FakeModel:
+        raise AssertionError(f"model {name} should not be loaded")
+
+    bundle = run_suite(replace(first, merge=True), model_factory=factory)
+    assert len(bundle["results"]) == 1
+    assert bundle["models"][0]["model"] == "fake/a"
 
 
 def test_config_from_dict_accepts_a_single_model() -> None:
