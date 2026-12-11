@@ -35,6 +35,9 @@ class HFModel(QuestionGenerator):
         device: str | None = None,
         max_new_tokens: int = 256,
         load_in_8bit: bool = False,
+        temperature: float = 0.0,
+        top_p: float = 1.0,
+        seed: int | None = None,
     ) -> None:
         import torch
         from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
@@ -50,11 +53,22 @@ class HFModel(QuestionGenerator):
         self.model.to(self.device)
         self.model.eval()
         self.max_new_tokens = max_new_tokens
+        self.temperature = temperature
+        self.top_p = top_p
+        self.seed = seed
+
+    def set_seed(self, seed: int | None) -> None:
+        self.seed = seed
 
     def generate(self, prompt: str, image: str | Path | None = None) -> str:
         if image is not None:
             raise ValueError("HFModel is text-only; use `vlm/<repo_id>` for screenshots.")
+        if self.seed is not None:
+            self.torch.manual_seed(int(self.seed))
         inputs = self.tokenizer(prompt, return_tensors="pt", truncation=True).to(self.device)
+        kwargs: dict = {"max_new_tokens": self.max_new_tokens}
+        if self.temperature > 0:
+            kwargs.update(do_sample=True, temperature=self.temperature, top_p=self.top_p)
         with self.torch.no_grad():
-            out = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens)
+            out = self.model.generate(**inputs, **kwargs)
         return self.tokenizer.decode(out[0], skip_special_tokens=True).strip()

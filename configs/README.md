@@ -11,6 +11,7 @@ which model, which prompt, where to write results.
 | `train_swift.yaml` | `m2w-train` — ms-swift QLoRA run (data split, LoRA, merge) |
 | `smoke.yaml` | `m2w-vlm-smoke` — split/limit/model/probes for the screenshot pipeline test |
 | `eval_vlm.yaml` | `m2w-eval` with the local VLM on `test_task`, 6 examples (needs `uv sync --extra vlm`) |
+| `bench_suite.yaml` | `m2w-bench-suite` — model list, runs, sampling, prompt version, consensus |
 
 ## How the code reads a config
 
@@ -80,6 +81,23 @@ Read by `train.py` (which calls `data/swift.py` and then the ms-swift CLI):
 
 Anything not listed here that exists in the file maps 1:1 to a `swift sft` flag; see
 `docs/train-framework.md` for the reasoning behind the defaults.
+
+## `bench_suite.yaml` fields
+
+Read by `treevqg/suite.py`. Every field can be overridden on the command line.
+
+| Field | Meaning |
+| --- | --- |
+| `split` / `examples` / `types` / `per_type` / `limit` | the bench row set (same meaning as `m2w-build-bench`) |
+| `models` | list of `api/...`, `hf/...`, `vlm/...` names; all run on the same rows |
+| `runs` | samples per model; set `temperature > 0` or every run is identical |
+| `temperature` / `top_p` / `seed` | sampling; run `i` uses `seed + i - 1` |
+| `prompt` | `v2` (tree legend + focus + answer contract) or `v1` (old flat prompt) |
+| `with_image` / `max_pixels` / `load_in_4bit` | screenshot + VLM memory knobs |
+| `combine` | `consensus` = self-consistency per model + cross-model vote, `none` = metrics only |
+| `vote_threshold` | token-Jaccard needed for two questions to join one cluster |
+| `resume` | keep finished `(model, run)` predictions |
+| `out_dir` / `name` | output folder (default `outputs/bench_suite/<name-or-split>`) |
 
 ## Creating your own config
 

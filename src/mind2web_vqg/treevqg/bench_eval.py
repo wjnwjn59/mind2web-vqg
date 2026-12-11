@@ -96,10 +96,76 @@ GENERIC_PROMPT = (
     "so a person looking at the page can answer it."
 )
 
+#: What the answer should look like for each type.  This is *not* the gold answer; it
+#: only tells the generator which kind of question is scorable, which is what keeps the
+#: six types comparable when the wording is free.
+ANSWER_CONTRACTS: dict[str, str] = {
+    "container_membership": (
+        "Answer contract: the expected answer is the *name* of the section/card/form/panel "
+        "that contains the target control. Ask which section/container holds it and name "
+        "the control by its visible label."
+    ),
+    "sibling_disambiguation": (
+        "Answer contract: the expected answer distinguishes the correct copy by its "
+        "section or region. Say that several controls share the same label, then ask which "
+        "one the task needs."
+    ),
+    "absence": (
+        "Answer contract: the expected answer is Yes or No. Start with Does/Is/Can/Will and "
+        "name both the section and the control that may or may not be inside it."
+    ),
+    "consequence": (
+        "Answer contract: the expected answer is what opens, changes, or is confirmed after "
+        "the click (a page, dialog, confirmation, deletion, ...). Start with what happens."
+    ),
+    "target_label": (
+        "Answer contract: the expected answer is the exact visible text on the target "
+        "control. Ask what text/label is shown on it."
+    ),
+    "target_region": (
+        "Answer contract: the expected answer is a coarse 3x3 region (top-left, ...). Ask "
+        "where / in which part of the page the target is located."
+    ),
+}
+
+#: Explanations that help a text-only model read the indented outline as a *tree*.
+TREE_LEGEND = (
+    "How to read the UI tree:\n"
+    "- One line = one element. Indentation is nesting: a more-indented line is a child "
+    "of the nearest line above it with less indentation.\n"
+    "- The line format is: <tag> role \"visible label\".  A missing label means the "
+    "element is structural and its children carry the text.\n"
+    "- `*` marks the target node the question must be about. Other focus lines may name "
+    "the containing section, a same-label sibling, or a reference control explicitly.\n"
+    "- A section/container is named by its heading or aria-label, never by indentation "
+    "or by a node number."
+)
+
+SILENT_PLAN = (
+    "Before writing, silently identify: (1) the user's goal, (2) the target node and the "
+    "branch it sits in, (3) any section or same-label control that distinguishes it, and "
+    "(4) the exact visible words that make the question answerable. Do not print this plan."
+)
+
+GROUNDING_RULES = (
+    "Grounding rules:\n"
+    "- Quote at least one exact visible label from the tree (for example \"Continue\") so "
+    "the question is anchored to the real page.\n"
+    "- Refer to a section/container by its heading or aria-label, not by a node id or by "
+    "its indentation.\n"
+    "- Name the role (button, link, text field, section, ...) only when the tree shows it.\n"
+    "- Never write '*', 'the target', 'the marked node', a node id, or the word 'tree' in "
+    "the question.\n"
+    "- Do not answer the question and do not include the expected answer.\n"
+    "- Output exactly one natural question ending with '?'."
+)
+
+PROMPT_VERSIONS: tuple[str, ...] = ("v1", "v2")
+
 _RULES = (
     "Rules:\n"
     "- Never write '*' or 'marked *' in your question; replace '*' with the element's "
-    "actual visible label and role from the tree/screenshot.\n"
+    "actual visible label and role from the tree.\n"
     "- Bad (forbidden): Which section contains the control marked *?\n"
     "- Good: Which section of the page contains the \"Checkout\" button?\n"
     "- Vary your phrasing naturally across questions instead of repeating one rigid "
@@ -130,8 +196,89 @@ def condition_body(condition: Any) -> str:
     return text
 
 
-def build_prompt(row: dict[str, Any], *, with_image: bool = False) -> str:
-    """The full instruction for one bench row (uses ``condition``, never ``answer``)."""
+_FOCUS_NAMES = {
+    "anchor": "target",
+    "container": "container",
+    "candidate": "same-label candidate",
+    "reference": "reference control",
+}
+
+
+def focus_lines(row: dict[str, Any]) -> list[str]:
+    """A compact, tree-derived evidence block for prompt v2.
+
+    Older bench files only carry ``tag``/``role``/``label`` per referent; newer files also
+    carry the rendered ``line`` and the ancestor ``path``.  Both are handled, so v2 can
+    be used without rebuilding the dataset.
+    """
+    refs = [ref for ref in (row.get("referents") or []) if isinstance(ref, dict)]
+    if not refs:
+        return []
+    lines: list[str] = []
+    for ref in refs:
+        kind = str(ref.get("kind") or "")
+        role = str(ref.get("role") or ref.get("tag") or "element")
+        label = str(ref.get("label") or "").strip()
+        shown = f' "{label}"' if label else ""
+        line = str(ref.get("line") or f"<{ref.get('tag') or '?'}> {role}{shown}")
+        name = _FOCUS_NAMES.get(kind, kind or "element")
+        lines.append(f"- {name}: {line}")
+        path = [str(part) for part in (ref.get("path") or [])]
+        if len(path) > 1:
+            lines.append(f"  path: {' > '.join(path)}")
+    if not lines:
+        return []
+    return ["Structural evidence from the tree:", *lines]
+
+
+def build_prompt(
+    row: dict[str, Any],
+    *,
+    with_image: bool = False,
+    prompt_version: str = "v2",
+) -> str:
+    """The full instruction for one bench row (uses ``condition``, never ``answer``).
+
+    ``v2`` adds an explicit tree legend, silent reasoning plan, answer contract,
+    grounding rules, and a focus block rendered from ``row["referents"]``.  It still ends
+    with the original condition (task + outline), so the ``*`` marker is the last thing
+    the model reads.
+    """
+    if prompt_version == "v1":
+        return _build_prompt_v1(row, with_image=with_image)
+    if prompt_version != "v2":
+        raise ValueError(
+            f"unknown prompt version {prompt_version!r}; choose from {PROMPT_VERSIONS}"
+        )
+
+    kind = str(row.get("type") or "")
+    head = [
+        "You write one evaluation question for a web-page question-answering benchmark.",
+        "",
+        TYPE_PROMPTS.get(kind, GENERIC_PROMPT),
+        ANSWER_CONTRACTS.get(kind, ""),
+        "",
+        TREE_LEGEND,
+        "",
+        SILENT_PLAN,
+        "",
+        GROUNDING_RULES,
+    ]
+    if with_image:
+        head.append(
+            "A screenshot of the same page is attached. Use it to check what is visible, "
+            "but take names and roles from the UI tree."
+        )
+    body = condition_body(row.get("condition") or row.get("input") or "")
+    # New bench files already embed the focus block in ``condition``; older ones do not.
+    focus = [] if "Structural evidence from the tree:" in body else focus_lines(row)
+    if focus:
+        head.extend(["", *focus])
+    return "\n".join(part for part in head if part is not None).rstrip() + "\n\n" + body
+
+
+def _build_prompt_v1(row: dict[str, Any], *, with_image: bool = False) -> str:
+    """The original flat prompt, kept so old reports stay reproducible."""
     kind = str(row.get("type") or "")
     head = ["You write evaluation questions for a web-page question-answering benchmark."]
     head.append(TYPE_PROMPTS.get(kind, GENERIC_PROMPT))
@@ -594,14 +741,37 @@ def load_model(
     max_new_tokens: int = 96,
     load_in_4bit: bool = False,
     max_pixels: int | None = None,
+    temperature: float = 0.0,
+    top_p: float = 1.0,
+    seed: int | None = None,
 ) -> Any:
     """Build a backend from :mod:`mind2web_vqg.models` (imports torch only here)."""
     from mind2web_vqg.models import build_model
 
     resolved = resolve_model_name(name)
-    kwargs: dict[str, Any] = {"max_new_tokens": max_new_tokens}
-    if resolved.startswith("vlm/"):
-        kwargs["load_in_4bit"] = load_in_4bit
+    if resolved.startswith("api/"):
+        # APIModel uses ``max_tokens``; passing ``max_new_tokens`` here used to raise.
+        kwargs: dict[str, Any] = {
+            "max_tokens": max_new_tokens,
+            "temperature": temperature,
+            "top_p": top_p,
+            "seed": seed,
+        }
+    elif resolved.startswith("hf/"):
+        kwargs = {
+            "max_new_tokens": max_new_tokens,
+            "temperature": temperature,
+            "top_p": top_p,
+            "seed": seed,
+        }
+    else:
+        kwargs = {
+            "max_new_tokens": max_new_tokens,
+            "load_in_4bit": load_in_4bit,
+            "temperature": temperature,
+            "top_p": top_p,
+            "seed": seed,
+        }
         if max_pixels:
             kwargs["max_pixels"] = max_pixels
     return build_model(resolved, **kwargs)
@@ -634,15 +804,45 @@ def generate(
     with_image: bool = False,
     resume: bool = True,
     progress: Any = None,
+    prompt_version: str = "v2",
+    run: int = 1,
+    meta_extra: dict[str, Any] | None = None,
 ) -> Path:
     """Write one prediction per row to ``<out_dir>/predictions.jsonl``, resuming by id.
 
     Each line is flushed immediately, so an interrupted 7B run keeps its work and the
-    next invocation only redoes the missing ids.
+    next invocation only redoes the missing ids.  A small ``run.json`` records the prompt
+    version and model, so a changed setting cannot silently reuse stale predictions.
     """
     destination = Path(out_dir)
     destination.mkdir(parents=True, exist_ok=True)
     path = destination / "predictions.jsonl"
+    meta_path = destination / "run.json"
+    meta = {
+        "model": model_name,
+        "prompt_version": prompt_version,
+        "with_image": with_image,
+        "run": run,
+        **(meta_extra or {}),
+    }
+    if resume and meta_path.is_file():
+        previous = json.loads(meta_path.read_text(encoding="utf-8"))
+        changed = [
+            key
+            for key, value in meta.items()
+            if key in previous and previous[key] != value
+        ]
+        if changed:
+            details = ", ".join(
+                f"{key}: {previous[key]!r} -> {meta[key]!r}" for key in changed
+            )
+            raise ValueError(
+                f"{destination} was generated with different settings ({details}). "
+                "Use --no-resume, a new --out-dir, or rebuild."
+            )
+    else:
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
     done = set(read_predictions(path)) if resume else set()
     todo = [row for row in rows if str(row.get("id")) not in done]
     print(f"[bench-eval] {len(rows)} row(s), {len(done)} already predicted, {len(todo)} to go")
@@ -654,7 +854,8 @@ def generate(
             if image and not Path(str(image)).is_file():
                 missing_images += 1
                 image = None
-            prediction = model.generate(build_prompt(row, with_image=bool(image)), image=image)
+            prompt = build_prompt(row, with_image=bool(image), prompt_version=prompt_version)
+            prediction = model.generate(prompt, image=image)
             record = {
                 "id": str(row.get("id")),
                 "type": row.get("type"),
@@ -664,6 +865,8 @@ def generate(
                 "gold_answer": row.get("answer"),
                 "image": image,
                 "model": model_name,
+                "run": run,
+                "prompt_version": prompt_version,
             }
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
             handle.flush()
@@ -719,6 +922,10 @@ def run_eval(
     max_new_tokens: int = 96,
     load_in_4bit: bool = False,
     max_pixels: int | None = None,
+    temperature: float = 0.0,
+    top_p: float = 1.0,
+    seed: int | None = None,
+    prompt_version: str = "v2",
     out_dir: str | Path | None = None,
     resume: bool = True,
     model: Any = None,
@@ -741,12 +948,13 @@ def run_eval(
         print(f"[bench-eval] dry run: {len(rows)} row(s) from {path} (no model loaded)")
         for row in rows[:3]:
             print(f"\n--- {row.get('type')} {row.get('id')} ---")
-            print(build_prompt(row, with_image=with_image))
+            print(build_prompt(row, with_image=with_image, prompt_version=prompt_version))
         return {
             "dry_run": True,
             "examples": str(path),
             "rows": len(rows),
             "model": model_name,
+            "prompt_version": prompt_version,
         }
 
     destination = run_dir_for(model_name, split, out_dir)
@@ -755,6 +963,9 @@ def run_eval(
         max_new_tokens=max_new_tokens,
         load_in_4bit=load_in_4bit,
         max_pixels=max_pixels,
+        temperature=temperature,
+        top_p=top_p,
+        seed=seed,
     )
     predictions_path = generate(
         rows,
@@ -763,6 +974,12 @@ def run_eval(
         model_name=model_name,
         with_image=with_image,
         resume=resume,
+        prompt_version=prompt_version,
+        meta_extra={
+            "temperature": temperature,
+            "top_p": top_p,
+            "seed": seed,
+        },
     )
 
     predictions = read_predictions(predictions_path)
@@ -775,6 +992,10 @@ def run_eval(
         "types": list(types or TYPES),
         "per_type": per_type,
         "limit": limit,
+        "prompt_version": prompt_version,
+        "temperature": temperature,
+        "top_p": top_p,
+        "seed": seed,
         "predictions": str(predictions_path),
     }
     evaluation["settings"] = settings
@@ -811,6 +1032,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-new-tokens", type=int, default=96)
     parser.add_argument("--load-in-4bit", action="store_true", help="QLoRA-style 4-bit load")
     parser.add_argument("--max-pixels", type=int, default=None, help="per-image pixel budget")
+    parser.add_argument(
+        "--temperature", type=float, default=0.0, help="0 = greedy; >0 enables sampling"
+    )
+    parser.add_argument("--top-p", type=float, default=1.0)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--prompt",
+        default="v2",
+        choices=list(PROMPT_VERSIONS),
+        help="v1 = original flat prompt, v2 = tree legend + focus block (default)",
+    )
     parser.add_argument("--out-dir", default=None)
     parser.add_argument("--no-resume", action="store_true", help="ignore existing predictions")
     parser.add_argument("--dry-run", action="store_true", help="print prompts, load no model")
@@ -827,6 +1059,10 @@ def main(argv: list[str] | None = None) -> int:
         max_new_tokens=args.max_new_tokens,
         load_in_4bit=args.load_in_4bit,
         max_pixels=args.max_pixels,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        seed=args.seed,
+        prompt_version=args.prompt,
         out_dir=args.out_dir,
         resume=not args.no_resume,
         dry_run=args.dry_run,

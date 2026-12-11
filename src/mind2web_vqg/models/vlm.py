@@ -48,6 +48,9 @@ class VLMModel(QuestionGenerator):
         load_in_4bit: bool = False,
         max_pixels: int | None = None,
         min_pixels: int | None = None,
+        temperature: float = 0.0,
+        top_p: float = 1.0,
+        seed: int | None = None,
     ) -> None:
         import torch
         from transformers import AutoModelForImageTextToText, AutoProcessor
@@ -63,6 +66,12 @@ class VLMModel(QuestionGenerator):
         self.model.eval()
         self.max_new_tokens = max_new_tokens
         self.enable_thinking = enable_thinking
+        self.temperature = temperature
+        self.top_p = top_p
+        self.seed = seed
+
+    def set_seed(self, seed: int | None) -> None:
+        self.seed = seed
 
     # -- loading ---------------------------------------------------------- #
     @staticmethod
@@ -128,12 +137,22 @@ class VLMModel(QuestionGenerator):
         inputs = self.processor(text=[text], images=images or None, return_tensors="pt")
         inputs = inputs.to(self._input_device())
 
-        with self.torch.no_grad():
-            out = self.model.generate(
-                **inputs,
-                max_new_tokens=self.max_new_tokens,
-                do_sample=False,
+        if self.seed is not None:
+            self.torch.manual_seed(int(self.seed))
+            if self.torch.cuda.is_available():
+                self.torch.cuda.manual_seed_all(int(self.seed))
+        kwargs: dict[str, Any] = {"max_new_tokens": self.max_new_tokens}
+        if self.temperature > 0:
+            kwargs.update(
+                do_sample=True,
+                temperature=self.temperature,
+                top_p=self.top_p,
             )
+        else:
+            kwargs["do_sample"] = False
+
+        with self.torch.no_grad():
+            out = self.model.generate(**inputs, **kwargs)
 
         new_tokens = out[0][inputs["input_ids"].shape[-1] :]
         answer = self.processor.batch_decode([new_tokens], skip_special_tokens=True)[0]

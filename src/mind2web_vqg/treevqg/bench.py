@@ -670,9 +670,36 @@ def _referents(
                 "bbox": bbox,
                 "bbox_inferred": inferred,
                 "depth": node.depth,
+                # Rendered context for prompt v2: the exact line plus the ancestor path.
+                "line": tree.node_line(node_id),
+                "path": [tree.node_line(ancestor) for ancestor in tree.path(node_id)],
             }
         )
     return out
+
+
+_FOCUS_NAMES = {
+    "anchor": "target",
+    "container": "container",
+    "candidate": "same-label candidate",
+    "reference": "reference control",
+}
+
+
+def _focus_lines(tree: UiTree, question: BenchQuestion) -> list[str]:
+    """Rendered evidence block shared by the stored condition and prompt v2."""
+    seen: set[tuple[int, str]] = set()
+    lines: list[str] = []
+    for node_id, kind in question.referents:
+        if node_id is None or (node_id, kind) in seen:
+            continue
+        seen.add((node_id, kind))
+        name = _FOCUS_NAMES.get(kind, kind or "element")
+        lines.append(f"- {name}: {tree.node_line(node_id)}")
+        path = [tree.node_line(ancestor) for ancestor in tree.path(node_id)]
+        if len(path) > 1:
+            lines.append(f"  path: {' > '.join(path)}")
+    return ["Structural evidence from the tree:", *lines] if lines else []
 
 
 def _condition(
@@ -693,6 +720,9 @@ def _condition(
         )
         if reference is not None:
             lines.append(f"Control to ask about: {tree.node_line(reference)}")
+    focus = _focus_lines(tree, question)
+    if focus:
+        lines.extend(["", *focus])
     lines.append("")
     lines.append("UI tree (the node marked with * is what the question is about):")
     lines.append(tree.outline(anchor=question.primary, max_lines=max_lines, max_label=80))

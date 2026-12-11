@@ -128,7 +128,8 @@ and model weights in `hf-cache/`.
 | [`outputs/README.md`](outputs/README.md) | What's inside `predictions.json` |
 | [`docs/train-framework.md`](docs/train-framework.md) | Framework choice (ms-swift), the SFT→DPO→GRPO plan, and every training command |
 | [`docs/treevqg/README.md`](docs/treevqg/README.md) | 👉 TreeVQG dataset/benchmark track: paper ↔ code map, data flow, current limits |
-| [`docs/treevqg/h1-h2-guide.md`](docs/treevqg/h1-h2-guide.md) | 👉 **Start here**: H1 vs H2, full run commands, outputs, reading order, troubleshooting |
+| [`docs/treevqg/start-here.md`](docs/treevqg/start-here.md) | 👉 **Start here**: step order, gates, file map, bench suite + prompt v2 commands |
+| [`docs/treevqg/h1-h2-guide.md`](docs/treevqg/h1-h2-guide.md) | H1 vs H2, full run commands, outputs, reading order, troubleshooting |
 | [`docs/treevqg/mvp.md`](docs/treevqg/mvp.md) | 👉 Run the TreeVQG MVP end-to-end in one session |
 | [`docs/treevqg/related-work.md`](docs/treevqg/related-work.md) | 👉 Literature map, the measured gaps, and the recommended clarification-first direction |
 | [`docs/treevqg/plan.md`](docs/treevqg/plan.md) | 👉 Day-by-day plan index; one file per day in [`plan/`](docs/treevqg/plan/) |
@@ -383,7 +384,24 @@ uv run m2w-download-model Qwen/Qwen2.5-VL-7B-Instruct
 uv run m2w-eval-bench --split test_task --per-type 5 --with-image \
   --model vlm/Qwen/Qwen2.5-VL-7B-Instruct
 # -> outputs/bench_eval/test_task/<model>/{predictions.jsonl,metrics.json,report.md}
+
+# Multi-model × multi-run experiment: self-consistency + cross-model consensus + report.
+# Edit configs/bench_suite.yaml (models list) or pass them on the command line:
+uv run m2w-bench-suite --config configs/bench_suite.yaml
+# -> outputs/bench_suite/test_task/{report.html,report.md,report.csv,manifest.json}
+uv run m2w-bench-report --out-dir outputs/bench_suite/test_task   # rebuild only the report
 ```
+
+`m2w-bench-suite` runs every model `runs` times (use `temperature > 0` so the samples
+differ), scores each run, then writes two combined views: **self-consistency per model**
+and **cross-model consensus** (clusters near-duplicate questions by token Jaccard and
+keeps the medoid of the largest cluster). The suite accepts any number of `api/`, `hf/`
+and `vlm/` models — see [`configs/bench_suite.yaml`](configs/bench_suite.yaml).
+
+Bench evaluation uses prompt **v2** by default (`--prompt v1` keeps the old wording). v2
+adds a tree legend, a silent reasoning plan, an answer contract per type, grounding rules,
+and a structural-focus block rendered from `referents[*].line/path`; it ends with the
+original task + outline so the `*` anchor is still the last thing the model reads.
 
 Each row carries the parsed UI tree (`tree.nodes[*]` with parent/depth/role/label/bbox) plus
 the level anchor, so the same file serves the text baseline today and any future structural

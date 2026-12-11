@@ -34,6 +34,8 @@ immediately — no reinstall needed.
 | `m2w-eval-clarify` | `treevqg/clarify_metrics.py:main` | ✅ works (Ask-F1 + information gain from a predictions file) |
 | `m2w-build-bench` | `treevqg/bench.py:main` | ✅ works (6 question types, stratified by website -> JSONL + stats) |
 | `m2w-eval-bench` | `treevqg/bench_eval.py:main` | ✅ works (local model generates bench questions -> predictions + metrics + report) |
+| `m2w-bench-suite` | `treevqg/suite.py:main` | ✅ works (many models × many runs -> consensus + HTML/CSV/MD report) |
+| `m2w-bench-report` | `treevqg/suite.py:report_main` | ✅ works (rebuild the suite report from an output folder) |
 | `m2w-visualize-bench` | `treevqg/visualize.py:main` | ✅ works (crop + box + Q/A gallery as HTML) |
 | `m2w-swift-data` | `data/swift.py:main` | ✅ works (VQG -> ms-swift JSONL + train/val split) |
 | `m2w-render-html` | `data/render_html.py:main` | ✅ works (Playwright sanity check) |

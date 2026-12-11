@@ -24,6 +24,8 @@ mind2web_vqg/
 │   ├── levels.py      #    Element (L1) / Container (L2) / Workflow (L3) anchors
 │   ├── templates.py   #    deterministic reference questions (MVP)
 │   ├── build.py       #    screenshots + HTML -> TreeVQG JSONL (m2w-build-treevqg)
+│   ├── bench_eval.py  #    one model on TreeVQG-Bench -> predictions + metrics (m2w-eval-bench)
+│   ├── suite.py       #    many models x many runs -> consensus + report (m2w-bench-suite)
 │   └── evaluate.py    #    API/HF/VLM eval on TreeVQG rows (m2w-eval-treevqg)
 │
 ├── data/              # download & prepare data        -> data/README.md
@@ -121,6 +123,31 @@ outputs/treevqg_eval_<split>/{predictions.json,metrics.json}   # L1/L2/L3 breakd
 
 The flat pipeline above stays as a baseline. Dataset/benchmark scope, paper ↔ code mapping
 and the day-by-day plan live in [`docs/treevqg/`](../../docs/treevqg/README.md).
+
+## How `m2w-bench-suite` flows
+
+```
+configs/bench_suite.yaml  (models, runs, temperature, prompt version)
+        │
+        ▼
+treevqg/suite.py::run_suite
+        │
+        ├─ bench_eval.select_rows(...)            # one fixed row set for every model
+        ├─ for each model × run:
+        │      models.build_model(...)            # api/ hf/ vlm/
+        │      bench_eval.generate(...)            # prompt v2, resume by id
+        │      bench_eval.score_predictions(...)   # per-run metrics
+        │
+        ├─ consensus per model (self-consistency)
+        ├─ consensus across all models (token-Jaccard clusters -> medoid)
+        └─ outputs/bench_suite/<split>/
+               ├── report.html / report.md / report.csv
+               ├── manifest.json / suite.json
+               ├── runs/<model>/<prompt>-runNN/
+               └── consensus/{<model>,all}/
+```
+
+`m2w-bench-report --out-dir ...` re-runs only the aggregation/report step (no model, no GPU).
 
 ## Utility files
 

@@ -117,6 +117,11 @@ def test_visualize_bench_with_predictions_and_metrics(tmp_path: Path) -> None:
     assert 'Which section has the &quot;Checkout&quot; button?' in html_text
     assert 'id="lightbox"' in html_text
     assert 'data-mode="compact"' in html_text
+    assert "print-only print-summary" in html_text
+    assert "Dataset health" in html_text
+    assert "Tổng hợp theo type" in html_text
+    assert 'class="shot-tab is-active" data-which="crop"' in html_text
+    assert "beforeprint" in html_text
     assert "@media print" in html_text
     assert (out_dir / "summary.md").is_file()
 

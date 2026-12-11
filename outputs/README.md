@@ -12,6 +12,16 @@ outputs/
 │   ├── metrics.json         # offline question-quality metrics (see below)
 │   ├── report.md            # readable report of the run (`uv run m2w-report`)
 │   └── report.html          # screenshot gallery of the run
+├── bench_eval/<split>/<model>/   # one model on TreeVQG-Bench (`m2w-eval-bench`)
+│   ├── predictions.jsonl
+│   ├── metrics.json
+│   └── report.md
+├── bench_suite/<split>/     # many models × many runs (`m2w-bench-suite`)
+│   ├── report.html          # leaderboard + agreement + disagreements (open this)
+│   ├── report.md / report.csv
+│   ├── manifest.json / suite.json
+│   ├── runs/<model>/<prompt>-runNN/   # raw per-run predictions + metrics
+│   └── consensus/{<model>,all}/        # self-consistency + cross-model consensus
 ├── eda/<split>/             # written by `uv run m2w-eda`
 │   ├── eda.md               # element-type / target / yield tables + findings
 │   ├── eda.json             # the same numbers, machine-readable
@@ -89,6 +99,20 @@ One line per probe, so you can compute anything later:
 
 `target_action` is the ground-truth action (from `target_action_reprs`) — not used for scoring
 yet, but it is exactly what a later "did the question help?" metric would need.
+
+## What's inside `bench_suite/`?
+
+`uv run m2w-bench-suite --config configs/bench_suite.yaml` runs a list of models several
+times each. The folder keeps every raw run, then adds two combined views:
+
+- `consensus/<model>/` — self-consistency: that model's runs are clustered per row;
+- `consensus/all/` — cross-model consensus: every model × run votes, the largest
+  near-duplicate cluster wins, and its medoid becomes the combined question.
+
+`report.html` is self-contained (no server, no assets) and contains the leaderboard,
+per-type tables, agreement statistics and the rows where the models disagreed.
+`report.md`/`report.csv` are the same numbers for a document/spreadsheet, and
+`m2w-bench-report --out-dir <folder>` rebuilds all three without loading a model.
 
 ## Planned additions
 

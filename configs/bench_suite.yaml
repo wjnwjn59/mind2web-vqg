@@ -1,0 +1,41 @@
+# TreeVQG-Bench suite: several models × several samples, then combine.
+# Run with `uv run m2w-bench-suite --config configs/bench_suite.yaml`.
+#
+# The bench file must exist first (build it once):
+#   uv run m2w-build-bench --split test_task --per-type 5
+#
+# Every field can also be overridden on the command line, e.g.
+#   uv run m2w-bench-suite --model api/gpt-4o-mini --model vlm/Qwen/Qwen2.5-VL-7B-Instruct \
+#       --runs 3 --temperature 0.7 --per-type 3
+
+split: test_task
+examples: null            # null -> data/processed/bench/v1/<split>/examples.jsonl
+types: null               # null -> all six types
+per_type: 5               # rows per question type
+limit: null               # total row cap (null = no cap)
+
+with_image: false         # true = also give the screenshot to the VLM
+prompt: v2                # v2 = tree legend + structural focus + answer contract
+max_new_tokens: 96
+load_in_4bit: false       # true for a 9B model on a 24 GB card
+max_pixels: null          # per-image pixel budget for the VLM
+
+# One entry per model. Prefix selects the backend:
+#   api/... -> OpenAI-compatible endpoint (OPENAI_API_KEY / OPENAI_BASE_URL)
+#   vlm/... -> local transformers vision-language model
+#   hf/...  -> local text-only model
+models:
+  - api/gpt-4o-mini
+  - vlm/Qwen/Qwen2.5-VL-7B-Instruct
+
+runs: 3                   # samples per model; keep 1 to save time
+temperature: 0.7          # >0 enables sampling, so runs actually differ
+top_p: 0.95
+seed: 13                  # run i uses seed + i - 1; null = fully random
+
+combine: consensus        # consensus = self-consistency + cross-model vote
+vote_threshold: 0.6       # token-Jaccard needed to join a consensus cluster
+
+resume: true              # keep finished (model, run) predictions
+out_dir: null             # null -> outputs/bench_suite/<name-or-split>
+name: null

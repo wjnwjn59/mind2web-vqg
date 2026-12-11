@@ -267,6 +267,20 @@ def test_generate_writes_one_line_per_row_and_resumes(tmp_path: Path) -> None:
     assert len(model.calls) == 6  # --no-resume rewrites everything
 
 
+def test_generate_refuses_stale_predictions_when_settings_change(tmp_path: Path) -> None:
+    rows = [_row(id="a:0")]
+    model = FakeModel()
+    generate(rows, out_dir=tmp_path, model=model, model_name="vlm/fake", prompt_version="v2")
+    with pytest.raises(ValueError, match="different settings"):
+        generate(
+            rows,
+            out_dir=tmp_path,
+            model=model,
+            model_name="vlm/fake",
+            prompt_version="v1",
+        )
+
+
 def test_generate_falls_back_to_text_when_the_screenshot_is_gone(tmp_path: Path) -> None:
     rows = [_row(id="a:0", image=str(tmp_path / "missing.jpg"))]
     model = FakeModel()

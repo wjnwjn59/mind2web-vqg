@@ -30,3 +30,11 @@ class QuestionGenerator(ABC):
         if images is None:
             images = [None] * len(prompts)
         return [self.generate(p, image=i) for p, i in zip(prompts, images, strict=True)]
+
+    def set_seed(self, seed: int | None) -> None:
+        """Optional hook for sampling backends; the default backend ignores it.
+
+        ``bench_suite`` calls this before each run so ``runs > 1`` really samples
+        different questions instead of repeating one greedy output.
+        """
+        return None

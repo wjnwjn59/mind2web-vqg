@@ -164,6 +164,149 @@ def _pct(value: float) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Dataset-level summaries (used by the overview + print view)
+# --------------------------------------------------------------------------- #
+def _type_summary_table(rows: list[dict[str, Any]]) -> str:
+    """One compact table that answers: what is in each type, and how balanced is it?"""
+    kinds = _ordered_types(rows)
+    head = (
+        "<thead><tr><th>type</th><th>n</th><th>tree</th><th>website</th>"
+        "<th>từ/câu</th><th>ref/câu</th><th>leak input</th><th>leak Q</th>"
+        "<th>prediction</th></tr></thead>"
+    )
+    body: list[str] = []
+    for kind in kinds:
+        group = [row for row in rows if _row_type(row) == kind]
+        n = len(group)
+        tree = any(_requires_tree(row) for row in group)
+        sites = len({_website(row) for row in group})
+        words = (
+            sum(len(_row_question(row).split()) for row in group) / n if n else 0.0
+        )
+        refs = sum(len(row.get("referents") or []) for row in group)
+        preds = sum(1 for row in group if _row_prediction(row))
+        body.append(
+            "<tr>"
+            f'<td><span class="dot" style="background:{_type_color(kind)}"></span>'
+            f"{_esc(kind)}</td>"
+            f'<td class="num">{n}</td>'
+            f'<td class="num">{"yes" if tree else "no"}</td>'
+            f'<td class="num">{sites}</td>'
+            f'<td class="num">{words:.1f}</td>'
+            f'<td class="num">{refs / n:.1f}</td>'
+            f'<td class="num">{_pct(_rate(group, "answer_in_input"))}</td>'
+            f'<td class="num">{_pct(_rate(group, "answer_in_question"))}</td>'
+            f'<td class="num">{preds}/{n}</td>'
+            "</tr>"
+        )
+    table = (
+        f'<div class="table-scroll"><table class="rates">{head}<tbody>'
+        f'{"".join(body)}</tbody></table></div>'
+    )
+    return _panel(
+        "Tổng hợp theo type",
+        table,
+        note=(
+            "Bảng dataset: số câu, độ phủ website, độ dài câu, số referent và leak. "
+            "Điểm model nằm ở panel Đánh giá model."
+        ),
+        span=True,
+    )
+
+
+def _dataset_health(rows: list[dict[str, Any]]) -> str:
+    """Counts that often explain why a row looks wrong before blaming the model."""
+    total = len(rows)
+    if not total:
+        return ""
+    missing_image = sum(
+        1
+        for row in rows
+        if not row.get("image") or not Path(str(row["image"])).is_file()
+    )
+    no_refs = sum(1 for row in rows if not (row.get("referents") or []))
+    no_pred = sum(1 for row in rows if not _row_prediction(row))
+    short = sum(1 for row in rows if len(_row_question(row).split()) < 5)
+    long = sum(1 for row in rows if len(_row_question(row).split()) > 30)
+    leak_in = sum(1 for row in rows if _meta(row).get("answer_in_input"))
+    leak_q = sum(1 for row in rows if _meta(row).get("answer_in_question"))
+    checks = [
+        ("Ảnh thiếu / text-only", missing_image, "không có crop/full để review"),
+        ("Không có referent", no_refs, "không vẽ được box; câu có thể vẫn hợp lệ"),
+        ("Chưa có prediction", no_pred, "chưa chạy generator cho row này"),
+        ("Câu < 5 từ", short, "có thể quá chung chung"),
+        ("Câu > 30 từ", long, "có thể quá rườm rà"),
+        ("Answer trong input", leak_in, "người trả lời có thể copy đáp án"),
+        ("Answer trong câu hỏi", leak_q, "lỗi nặng; nên bằng 0"),
+    ]
+    body = "".join(
+        "<tr>"
+        f"<td>{_esc(label)}</td>"
+        f'<td class="num">{count}</td>'
+        f'<td class="num">{_pct(count / total)}</td>'
+        f"<td>{_esc(note)}</td>"
+        "</tr>"
+        for label, count, note in checks
+    )
+    table = (
+        '<div class="table-scroll"><table class="rates">'
+        "<thead><tr><th>check</th><th>n</th><th>share</th><th>đọc là</th></tr></thead>"
+        f"<tbody>{body}</tbody></table></div>"
+    )
+    return _panel(
+        "Dataset health",
+        table,
+        note="Các con số này giúp phân biệt lỗi dữ liệu với lỗi model trước khi kết luận.",
+        span=True,
+    )
+
+
+def _referent_kinds(rows: list[dict[str, Any]]) -> str:
+    counts = Counter(
+        str(ref.get("kind") or "?")
+        for row in rows
+        for ref in (row.get("referents") or [])
+    )
+    if not counts:
+        return ""
+    return _panel(
+        "Referent kinds",
+        _bar_rows(counts.most_common(), colour="#8b5cf6"),
+        note="Một câu có thể có nhiều referent: anchor, container, candidate, reference.",
+    )
+
+
+def _print_summary(rows: list[dict[str, Any]], metrics: dict[str, Any] | None = None) -> str:
+    """A compact cover page; only shown by the print stylesheet."""
+    total = len(rows)
+    kinds = _ordered_types(rows)
+    tree = sum(1 for row in rows if _requires_tree(row))
+    preds = sum(1 for row in rows if _row_prediction(row))
+    sites = len({_website(row) for row in rows})
+    leak_q = sum(1 for row in rows if _meta(row).get("answer_in_question"))
+    model = ""
+    if metrics and metrics.get("settings"):
+        model = str(metrics["settings"].get("model") or "")
+    model_line = f" · model: <b>{_esc(model)}</b>" if model else ""
+    return f"""
+<section class="print-only print-summary">
+  <p class="eyebrow">TreeVQG-Bench · report snapshot</p>
+  <h2>{total} câu hỏi · {len(kinds)} type · {sites} website</h2>
+  <p class="lead">
+    {_pct(tree / total) if total else "—"} câu tree-dependent · 
+    {_pct(preds / total) if total else "—"} câu có prediction · 
+    {leak_q} câu có đáp án nằm trong câu hỏi{model_line}.
+  </p>
+  <ul class="print-notes">
+    <li><b>Ảnh mặc định là crop</b> quanh referent; tab <b>Full</b> chỉ dùng khi cần xem toàn trang.
+      Bản in chỉ in ảnh crop.</li>
+    <li>Mỗi type bắt đầu ở một trang mới; bảng tổng hợp và dataset health nằm ở phần Tổng quan.</li>
+    <li>Đọc theo thứ tự: Tổng quan → theo type → từng card (Task, Q, Model, A).</li>
+  </ul>
+</section>"""
+
+
+# --------------------------------------------------------------------------- #
 # Image crops
 # --------------------------------------------------------------------------- #
 def _boxes(row: dict[str, Any], width: int, height: int) -> list[dict[str, Any]]:
@@ -381,9 +524,9 @@ def _card(
             f'data-full="{_esc(full_rel)}">'
             f'<div class="shot-tabs">'
             f'<button type="button" class="shot-tab{" is-active" if not default_full else ""}" '
-            f'data-which="crop">Crop</button>'
+            f'data-which="crop" title="Ảnh cắt sát quanh referent (mặc định)">Crop</button>'
             f'<button type="button" class="shot-tab{" is-active" if default_full else ""}" '
-            f'data-which="full">Full</button>'
+            f'data-which="full" title="Xem toàn bộ trang">Full</button>'
             f"</div>"
             f'<img src="{_esc(initial)}" alt="screenshot with referents drawn" loading="lazy">'
             f'<span class="zoom-hint">Click để phóng to</span>'
@@ -447,12 +590,20 @@ def _kpis(rows: list[dict[str, Any]], *, metrics: dict[str, Any] | None = None) 
     avg_words = (
         sum(len(_row_question(row).split()) for row in rows) / total if total else 0.0
     )
+    refs = sum(len(row.get("referents") or []) for row in rows)
+    images = sum(
+        1
+        for row in rows
+        if row.get("image") and Path(str(row["image"])).is_file()
+    )
     tiles = [
         _kpi(f"{total}", "câu hỏi trong gallery", "mẫu đang xem, không phải toàn bộ split"),
         _kpi(f"{len(_ordered_types(rows))}", "nhóm / type"),
         _kpi(f"{_pct(tree / total) if total else '–'}", "tree-dependent", f"{tree} câu"),
         _kpi(f"{_pct(leaky / total) if total else '–'}", "có leak", f"{leaky} câu"),
         _kpi(f"{len(sites)}", "website", f"TB {avg_words:.1f} từ/câu"),
+        _kpi(f"{images}/{total}", "có ảnh", "raw screenshot để review"),
+        _kpi(f"{refs / total:.1f}" if total else "–", "referent/câu", f"{refs} box"),
     ]
     if preds:
         tiles.append(_kpi(f"{preds}/{total}", "có prediction", "từ model"))
@@ -593,8 +744,10 @@ def _reading_guide() -> str:
         "trả lời nhìn thấy. Cao ở <code>target_label</code> là dự kiến; thấp ở các type tree là "
         "điều kiện để type đó có nghĩa.</li>"
         "<li><b>leak: in question</b> — câu hỏi tự chứa đáp án; phải bằng 0 với mọi type.</li>"
-        "<li>Ảnh đã crop quanh các referent. Toolbar phía trên lọc theo type / website / "
-        "tree / leak và tìm trong câu hỏi, task, đáp án.</li>"
+        "<li>Ảnh mặc định là <b>crop</b> quanh referent. Bấm tab <b>Full</b> trên từng ảnh "
+        "khi cần xem toàn trang; bản in chỉ in ảnh crop.</li>"
+        "<li>Toolbar phía trên lọc theo type / website / tree / leak và tìm trong câu hỏi, "
+        "task, đáp án. Nút <b>In / PDF</b> xuất report; mỗi type bắt đầu ở trang mới.</li>"
         "</ul>"
     )
 
@@ -804,6 +957,7 @@ def _overview(
     ]
 
     panels = [
+        _type_summary_table(rows),
         _panel(
             "Số câu hỏi theo type",
             _bar_rows(
@@ -833,6 +987,7 @@ def _overview(
             + "<h4>Website (top 12)</h4>"
             + _bar_rows(top_sites, colour="#8b5cf6"),
         ),
+        _referent_kinds(rows),
     ]
     if depths:
         panels.append(
@@ -861,6 +1016,9 @@ def _overview(
         yield_panel = _yield_panel(rows, stats)
         if yield_panel:
             panels.append(yield_panel)
+    health = _dataset_health(rows)
+    if health:
+        panels.append(health)
     panels.append(_panel("Cách đọc", _reading_guide(), span=True))
 
     return f"""
@@ -936,8 +1094,8 @@ def _toolbar(rows: list[dict[str, Any]], kinds: list[str]) -> str:
       <button class="mode-btn is-active" type="button" data-mode="grid">Grid</button>
       <button class="mode-btn" type="button" data-mode="compact">Compact</button>
       <button class="mode-btn" type="button" data-mode="list">Text-only</button>
-      <button class="mode-btn" id="all-crop" type="button" title="Tất cả sang ảnh cắt">Tất cả Crop</button>
-      <button class="mode-btn" id="all-full" type="button" title="Tất cả sang ảnh gốc">Tất cả Full</button>
+      <button class="mode-btn" id="all-crop" type="button" title="Ảnh cắt">Tất cả Crop</button>
+      <button class="mode-btn" id="all-full" type="button" title="Ảnh gốc">Tất cả Full</button>
       <button class="mode-btn" id="print-pdf" type="button" title="Lưu PDF">In / PDF</button>
       <button class="mode-btn" id="theme-toggle" type="button" title="Sáng / Tối">☀/🌙</button>
     </div>
@@ -976,6 +1134,18 @@ def render_summary(
     tree_count = sum(1 for row in rows if _requires_tree(row))
     tree_share = _pct(tree_count / len(rows)) if rows else "–"
     websites = len({_website(row) for row in rows})
+    avg_words = (
+        sum(len(_row_question(row).split()) for row in rows) / len(rows)
+        if rows
+        else 0.0
+    )
+    refs = sum(len(row.get("referents") or []) for row in rows)
+    images = sum(
+        1
+        for row in rows
+        if row.get("image") and Path(str(row["image"])).is_file()
+    )
+    preds = sum(1 for row in rows if _row_prediction(row))
     lines = [
         "# TreeVQG-Bench v1 — demo summary",
         "",
@@ -983,22 +1153,33 @@ def render_summary(
         f"- Rows shown: **{len(rows)}**",
         f"- Types: **{len(by_type)}** · websites: **{websites}** · "
         f"tree-dependent: **{tree_share}**",
+        f"- Câu hỏi: **{avg_words:.1f} từ/câu** · referent: **{refs / len(rows):.1f}/câu**"
+        if rows
+        else "- Câu hỏi: **0**",
+        f"- Ảnh có sẵn: **{images}/{len(rows)}** · prediction: **{preds}/{len(rows)}**",
         "",
-        "| type | n | tree | answer source | leak: in input | leak: in question |",
-        "| --- | ---: | :---: | --- | ---: | ---: |",
+        "| type | n | tree | website | từ/câu | ref/câu | answer source | "
+        "leak: in input | leak: in question | prediction |",
+        "| --- | ---: | :---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |",
     ]
     for kind, group in by_type.items():
         tree_flag = any(_requires_tree(r) for r in group)
+        n = len(group)
+        words = sum(len(_row_question(r).split()) for r in group) / n if n else 0.0
+        group_refs = sum(len(r.get("referents") or []) for r in group)
+        group_preds = sum(1 for r in group if _row_prediction(r))
+        group_sites = len({_website(r) for r in group})
         lines.append(
-            f"| `{kind}` | {len(group)} | {'yes' if tree_flag else 'no'} | "
-            f"{_sources(group)} | "
-            f"{_fmt_rate(group, 'answer_in_input')} | {_fmt_rate(group, 'answer_in_question')} |"
+            f"| `{kind}` | {n} | {'yes' if tree_flag else 'no'} | {group_sites} | "
+            f"{words:.1f} | {group_refs / n:.1f} | {_sources(group)} | "
+            f"{_fmt_rate(group, 'answer_in_input')} | "
+            f"{_fmt_rate(group, 'answer_in_question')} | {group_preds}/{n} |"
         )
     lines.append(
-        f"| **tổng** | **{len(rows)}** | **{tree_count}/{len(rows)}** | "
-        f"{_sources(rows)} | "
+        f"| **tổng** | **{len(rows)}** | **{tree_count}/{len(rows)}** | **{websites}** | "
+        f"**{avg_words:.1f}** | **{refs / len(rows):.1f}** | {_sources(rows)} | "
         f"**{_fmt_rate(rows, 'answer_in_input')}** | "
-        f"**{_fmt_rate(rows, 'answer_in_question')}** |"
+        f"**{_fmt_rate(rows, 'answer_in_question')}** | **{preds}/{len(rows)}** |"
     )
 
     lines += [
@@ -1014,8 +1195,10 @@ def render_summary(
         "- **leak: in question** → câu hỏi tự chứa đáp án; phải bằng 0 với mọi type.",
         "- Mở `gallery.html`: panel **Tổng quan** ở đầu trang tóm tắt toàn bộ mẫu, sau đó mỗi",
         "  type là một section riêng; toolbar dính ở đầu trang để lọc/tìm.",
-        "- Ảnh đã crop quanh các referent; khung đỏ = anchor, xanh lá = container,",
-        "  cam = candidate cùng label, xanh dương = reference.",
+        "- Ảnh mặc định là **crop** quanh referent; bấm tab **Full** khi cần xem toàn trang.",
+        "  Bản in giữ ảnh crop, mỗi type bắt đầu trang mới và có thêm trang tóm tắt.",
+        "- Khung đỏ = anchor, xanh lá = container, cam = candidate cùng label,",
+        "  xanh dương = reference.",
     ]
     path = out_dir / "summary.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1056,7 +1239,7 @@ def render_gallery(
     examples_path: Path,
     stats: dict[str, Any] | None = None,
     metrics: dict[str, Any] | None = None,
-    crop_to_referents: bool = False,
+    crop_to_referents: bool = True,
 ) -> Path:
     images_dir = out_dir / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
@@ -1115,12 +1298,15 @@ def render_gallery(
 <header class="page">
   <h1>{html.escape(title)}</h1>
   <p>{total_cards} question(s) sampled from <code>{html.escape(str(examples_path))}</code>.
-  Screenshots are cropped around the referents; the question and its gold answer sit below.
+  Screenshots start as <b>crops around the referents</b>; use the <b>Full</b> tab to open the
+  whole page. The question and its gold answer sit below.
   {("Missing / text-only images: " + str(missing) + ". ") if missing else ""}
-  Open <code>summary.md</code> for the per-type leakage table.</p>
+  Open <code>summary.md</code> for the per-type leakage table. Printing uses crops and
+  starts every type on a new page.</p>
 </header>
 {toolbar}
 <main>
+{_print_summary(rows, metrics) if rows else ""}
 {overview}
 {empty}
 {''.join(sections)}
@@ -1159,6 +1345,7 @@ body.dark {
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.print-only { display: none; }
 body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
        background: var(--bg); color: var(--ink); transition: background .15s, color .15s; }
 code { font-size: .92em; background: var(--code-bg); padding: 1px 4px; border-radius: 4px; }
@@ -1249,6 +1436,14 @@ main { padding: 24px 32px 80px; display: grid; gap: 30px; max-width: 1680px; mar
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
 .guide { margin: 10px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--ink); opacity: .88; }
 .guide li { margin: 3px 0; }
+.print-summary { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+                 padding: 18px 22px; }
+.print-summary .eyebrow { margin: 0; color: var(--muted); font-size: 11px; font-weight: 700;
+                          letter-spacing: .08em; text-transform: uppercase; }
+.print-summary h2 { margin: 5px 0 9px; font-size: 24px; line-height: 1.2; }
+.print-summary .lead { margin: 0; font-size: 14px; max-width: 100ch; }
+.print-notes { margin: 12px 0 0; padding-left: 18px; font-size: 12.5px; }
+.print-notes li { margin: 4px 0; }
 .warn-list { margin: 10px 0 0; padding-left: 18px; font-size: 12px; color: #dc2626; }
 
 /* Donut & Histogram SVG -------------------------------------------------- */
@@ -1374,20 +1569,42 @@ body[data-view="list"] .card { padding: 10px 14px; }
   body[data-view="compact"] .card { grid-template-columns: 1fr; }
 }
 @media print {
+  @page { size: A4 portrait; margin: 11mm 10mm 13mm; }
   * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
   body, body.dark {
     --ink: #0f172a; --muted: #475569; --line: #cbd5e1; --bg: #ffffff;
     --card: #ffffff; --track: #eef2f7; --code-bg: #f1f5f9;
-    background: #fff !important; color: #0f172a !important;
+    background: #fff !important; color: #0f172a !important; font-size: 12px;
   }
-  .toolbar, .copy, .zoom-hint, .lightbox, .shot-tabs, details { display: none !important; }
-  header.page { padding: 14px 18px; }
-  main { padding: 14px 18px; gap: 18px; }
+  .print-only { display: block !important; }
+  .toolbar, .copy, .zoom-hint, .lightbox, .shot-tabs, details, .view-modes {
+    display: none !important;
+  }
+  header.page { padding: 12px 0 10px; background: #fff !important; color: #0f172a !important;
+                border-bottom: 2px solid #0f172a; }
+  header.page h1 { font-size: 20px; }
+  header.page p { color: #334155; max-width: none; font-size: 11.5px; }
+  header.page code { background: #f1f5f9; color: #0f172a; }
+  main { padding: 0; gap: 14px; max-width: none; }
+  .print-summary { break-after: page; page-break-after: always; box-shadow: none; }
+  .print-summary h2 { font-size: 21px; }
+  .overview { break-after: page; page-break-after: always; }
+  .overview-head h2 { font-size: 18px; }
+  .panels { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .panel, .card, .kpi { break-inside: avoid; page-break-inside: avoid; box-shadow: none; }
-  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  .shot { max-height: 260px; }
-  .shot img { max-height: 260px; }
-  .type-section { break-before: auto; }
+  .panel { padding: 10px 12px; }
+  .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .kpi { padding: 9px 10px; }
+  .kpi .value { font-size: 20px; }
+  .grid { grid-template-columns: 1fr; gap: 12px; }
+  .type-section + .type-section { break-before: page; page-break-before: always; }
+  .type-section > header { break-after: avoid; page-break-after: avoid; }
+  .type-title h2 { font-size: 17px; }
+  .shot { max-height: 300px; margin-top: 8px; }
+  .shot img { max-height: 300px; }
+  .qa p { margin: 4px 0; }
+  .pred { font-size: 12.5px; }
+  a { color: inherit; text-decoration: none; }
 }
 """
 
@@ -1537,6 +1754,7 @@ _JS = """
   const allFullBtn = document.getElementById('all-full');
   if (allCropBtn) allCropBtn.addEventListener('click', () => setAllShots('crop'));
   if (allFullBtn) allFullBtn.addEventListener('click', () => setAllShots('full'));
+  window.addEventListener('beforeprint', () => setAllShots('crop'));
   if (lb) {
     document.getElementById('lb-close').addEventListener('click', () => { lb.hidden = true; });
     document.getElementById('lb-prev').addEventListener('click', () => showLb(lbIdx - 1));
@@ -1646,6 +1864,7 @@ def _pdf_via_browser(html_path: Path, pdf_path: Path) -> bool:
         "--headless",
         "--disable-gpu",
         "--no-sandbox",
+        "--no-pdf-header-footer",
         "--print-to-pdf-no-header",
         f"--print-to-pdf={pdf_path.resolve()}",
         html_path.resolve().as_uri(),
@@ -1845,7 +2064,7 @@ def visualize(
     metrics_path: str | Path | None = None,
     pdf: bool = False,
     pdf_path: str | Path | None = None,
-    crop: bool = False,
+    crop: bool = True,
 ) -> dict[str, Any]:
     source = Path(examples_path)
     rows = tree_io.read_jsonl(source)
@@ -1929,11 +2148,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--pdf", action="store_true", help="also export gallery.pdf for sharing")
     parser.add_argument("--pdf-path", default=None, help="custom output path for PDF")
-    parser.add_argument(
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument(
         "--crop",
+        dest="crop",
         action="store_true",
-        help="crop screenshot tightly around referents instead of showing full page",
+        help="start with crop around referents (default)",
     )
+    view.add_argument(
+        "--full",
+        dest="crop",
+        action="store_false",
+        help="start with the full-page screenshot instead of the crop",
+    )
+    parser.set_defaults(crop=True)
     args = parser.parse_args(argv)
 
     result = visualize(

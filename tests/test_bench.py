@@ -208,6 +208,21 @@ def test_target_label_and_region() -> None:
     assert region is not None and region.answer in {"top-left", "top-center", "top-right"}
 
 
+def test_condition_embeds_structural_focus_and_anchor_path() -> None:
+    tree, action = build(
+        TWO_CARDS, {"1": "100,100,80,30", "2": "100,400,80,30"}, target="2"
+    )
+    target = target_from_candidates(tree, action)
+    question = q_container_membership(tree, target, context(), image_size=[1280, 2000])
+    assert question is not None
+    condition = _condition(tree, question, context(), max_lines=60)
+    assert "Structural evidence from the tree:" in condition
+    assert "- target:" in condition
+    assert "- container:" in condition
+    assert "path:" in condition
+    assert "UI tree (the node marked with *" in condition
+
+
 def test_make_row_exposes_two_views_and_leak_flags() -> None:
     tree, action = build(DELETE_BUTTON, {"3": "100,100,80,30"})
     target = target_from_candidates(tree, action)

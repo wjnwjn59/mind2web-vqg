@@ -40,6 +40,8 @@ class APIModel(QuestionGenerator):
         max_tokens: int = 512,
         system_prompt: str | None = None,
         extra_body: dict | None = None,
+        top_p: float = 1.0,
+        seed: int | None = None,
     ) -> None:
         from openai import OpenAI  # lazy import so the `api` extra is optional
 
@@ -52,6 +54,11 @@ class APIModel(QuestionGenerator):
         self.max_tokens = max_tokens
         self.system_prompt = system_prompt
         self.extra_body = extra_body
+        self.top_p = top_p
+        self.seed = seed
+
+    def set_seed(self, seed: int | None) -> None:
+        self.seed = seed
 
     def generate(self, prompt: str, image: str | Path | None = None) -> str:
         messages: list[dict] = []
@@ -67,11 +74,16 @@ class APIModel(QuestionGenerator):
             ]
         messages.append({"role": "user", "content": content})
 
-        resp = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,  # type: ignore[arg-type]
-            temperature=self.temperature,
-            max_tokens=self.max_tokens,
-            extra_body=self.extra_body,
-        )
+        kwargs: dict = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "extra_body": self.extra_body,
+        }
+        if self.top_p is not None:
+            kwargs["top_p"] = self.top_p
+        if self.seed is not None:
+            kwargs["seed"] = self.seed
+        resp = self.client.chat.completions.create(**kwargs)  # type: ignore[arg-type]
         return (resp.choices[0].message.content or "").strip()
