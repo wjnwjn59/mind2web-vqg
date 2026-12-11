@@ -109,10 +109,15 @@ times each. The folder keeps every raw run, then adds two combined views:
 - `consensus/all/` — cross-model consensus: every model × run votes, the largest
   near-duplicate cluster wins, and its medoid becomes the combined question.
 
-`report.html` is self-contained (no server, no assets) and contains the leaderboard,
-per-type tables, agreement statistics and the rows where the models disagreed.
-`report.md`/`report.csv` are the same numbers for a document/spreadsheet, and
-`m2w-bench-report --out-dir <folder>` rebuilds all three without loading a model.
+`report.html` is self-contained (no server, no assets) and contains the model table,
+leaderboard, per-type tables, agreement statistics and the rows where the models
+disagreed. `report.md`/`report.csv` are the same numbers for a document/spreadsheet,
+and `m2w-bench-report --out-dir <folder>` rebuilds all three without loading a model.
+
+Set `merge: true` (or pass `--merge`) to keep the models already in the folder and
+evaluate only the new names in the config; `manifest.json` then accumulates one entry
+per `(model, run)` with its own `settings` (`with_image`, prompt, sampling). Use
+`--no-merge` to re-run everything and overwrite the gallery.
 
 ## Planned additions
 
