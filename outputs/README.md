@@ -22,7 +22,7 @@ outputs/
 │   ├── manifest.json / suite.json
 │   ├── runs/<model>/<prompt>-runNN/   # raw per-run predictions + metrics
 │   ├── consensus/{<model>,all}/        # self-consistency + cross-model consensus
-│   └── galleries/<model|all>/          # gallery.html: screenshots + questions + predictions
+│   └── galleries/<model|all>/          # gallery.html (+ gallery.pdf with --gallery-pdf)
 ├── eda/<split>/             # written by `uv run m2w-eda`
 │   ├── eda.md               # element-type / target / yield tables + findings
 │   ├── eda.json             # the same numbers, machine-readable
@@ -122,11 +122,13 @@ rows, and copies crop/full images into its own `images/` folder.
 To render (or re-render) galleries from an existing run without re-evaluating models:
 
 ```bash
-uv run m2w-bench-report --out-dir outputs/bench_suite/<name> --gallery --gallery-per-type 3
+uv run m2w-bench-report --out-dir outputs/bench_suite/<name> \
+  --gallery --gallery-per-type 3 --gallery-pdf
 ```
 
 `gallery: true` in the suite config (or `--gallery`) renders galleries during a suite
 run; `--no-gallery` skips them. `gallery_per_type` defaults to 3 (`0` = every row).
+`--gallery-pdf` also writes `gallery.pdf` next to each `gallery.html` for sharing.
 
 Set `merge: true` (or pass `--merge`) to keep the models already in the folder and
 evaluate only the new names in the config; `manifest.json` then accumulates one entry

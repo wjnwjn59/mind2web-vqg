@@ -321,6 +321,7 @@ def test_gallery_flag_renders_model_and_consensus_galleries(
         combine="consensus",
         gallery=True,
         gallery_per_type=2,
+        gallery_pdf=True,
     )
 
     from mind2web_vqg.treevqg import visualize as viz
@@ -342,6 +343,7 @@ def test_gallery_flag_renders_model_and_consensus_galleries(
     assert len(calls) == 2
     assert {Path(call["out_dir"]).name for call in calls} == {"all", "fake_a"}
     assert all(call["per_type"] == 2 for call in calls)
+    assert all(call["pdf"] is True for call in calls)
     for call in calls:
         mini = Path(call["examples"])
         assert mini.name == "examples.jsonl"

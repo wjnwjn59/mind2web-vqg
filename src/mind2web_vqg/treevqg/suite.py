@@ -103,6 +103,8 @@ class SuiteConfig:
     #: Also render image galleries (gallery.html) from the suite predictions.
     gallery: bool = False
     gallery_per_type: int = 3
+    #: Also export a PDF next to each gallery (gallery.pdf).
+    gallery_pdf: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> SuiteConfig:
@@ -738,7 +740,11 @@ def run_suite(
     bundle = build_bundle(report_config, rows, merged_results, root, examples=examples)
     if report_config.gallery:
         bundle["galleries"] = build_galleries(
-            report_config, root, merged_results, examples
+            report_config,
+            root,
+            merged_results,
+            examples,
+            pdf=report_config.gallery_pdf,
         )
     return bundle
 
@@ -924,6 +930,7 @@ def build_galleries(
     examples: str | Path,
     *,
     per_type: int | None = None,
+    pdf: bool = False,
 ) -> dict[str, str]:
     """Render image galleries from the suite's predictions; returns label -> path."""
     from mind2web_vqg.treevqg import visualize as viz
@@ -960,9 +967,12 @@ def build_galleries(
             predictions_path=predictions,
             metrics_path=metrics,
             crop=True,
+            pdf=pdf,
         )
         galleries[label] = str(destination / "gallery.html")
         print(f"[suite] gallery ({label}) -> {galleries[label]}")
+        if pdf:
+            print(f"[suite] gallery PDF ({label}) -> {destination / 'gallery.pdf'}")
 
     if config.combine == "consensus":
         consensus_all = root / "consensus" / "all"
@@ -1489,6 +1499,7 @@ def _config_from_args(args: argparse.Namespace) -> SuiteConfig:
         "name",
         "gallery",
         "gallery_per_type",
+        "gallery_pdf",
     ):
         value = getattr(args, key, None)
         if value is not None:
@@ -1573,6 +1584,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="rows per type in each gallery (default: 3)",
     )
+    parser.add_argument(
+        "--gallery-pdf",
+        action="store_true",
+        default=None,
+        help="also export gallery.pdf next to each gallery",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the plan, load no model")
     parser.add_argument("--open", action="store_true", help="open report.html when done")
     args = parser.parse_args(argv)
@@ -1600,6 +1617,11 @@ def report_main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--gallery-per-type", type=int, default=None)
     parser.add_argument(
+        "--gallery-pdf",
+        action="store_true",
+        help="also export gallery.pdf next to each gallery",
+    )
+    parser.add_argument(
         "--open", action="store_true", help="open report.html (and the first gallery)"
     )
     args = parser.parse_args(argv)
@@ -1614,7 +1636,12 @@ def report_main(argv: list[str] | None = None) -> int:
     galleries: dict[str, str] = {}
     if args.gallery:
         galleries = build_galleries(
-            config, root, results, examples, per_type=args.gallery_per_type
+            config,
+            root,
+            results,
+            examples,
+            per_type=args.gallery_per_type,
+            pdf=args.gallery_pdf,
         )
     if args.open:
         open_report(bundle["report_html"])

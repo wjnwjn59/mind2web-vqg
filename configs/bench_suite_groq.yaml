@@ -68,3 +68,4 @@ name: groq_free
 
 gallery: true             # galleries/<model>/gallery.html: screenshots + predictions
 gallery_per_type: 3       # keep small on the free tier; 0 = every row
+gallery_pdf: false        # true = also export gallery.pdf (handy for sharing)
