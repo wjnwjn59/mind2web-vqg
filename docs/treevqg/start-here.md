@@ -680,6 +680,15 @@ uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite `
 - `out_dir` mới nên không đụng kết quả cũ. Đổi prompt/config thì dùng `out_dir` mới hoặc
   `--no-resume`; đừng trộn run v1/v2 trong cùng folder.
 
+**Chạy lại toàn bộ model, không skip row cũ**
+
+```powershell
+uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite --config configs/bench_suite_qwen_groq.yaml --out-dir outputs/bench_suite/qwen25vl_groq_v2_rerun --no-resume --open
+```
+
+Dùng `out_dir` mới để không lẫn prediction cũ. Nếu muốn ghi đè đúng folder cũ, bỏ
+`--out-dir` và giữ `--no-resume` — nhưng nên dùng folder mới cho sạch report.
+
 **Cách 2 — chỉ Qwen2.5-VL local**
 
 ```powershell
