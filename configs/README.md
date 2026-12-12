@@ -13,6 +13,7 @@ which model, which prompt, where to write results.
 | `eval_vlm.yaml` | `m2w-eval` with the local VLM on `test_task`, 6 examples (needs `uv sync --extra vlm`) |
 | `bench_suite.yaml` | `m2w-bench-suite` — model list, per-model options, runs, sampling, prompt version, consensus |
 | `bench_suite_groq.yaml` | Groq free preset: one vision model + two text-only models in one report |
+| `bench_suite_qwen_groq.yaml` | Prompt v2: local Qwen2.5-VL + Groq vision/text models in one fresh report |
 
 ## How the code reads a config
 

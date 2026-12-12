@@ -3,20 +3,23 @@
 > Đọc file này **trước tiên**. Nó trả lời hai câu: (1) tôi phải làm những bước nào, theo
 > thứ tự nào, và (2) mỗi file trong repo làm gì, khi nào cần sửa.
 >
-> Trạng thái snapshot: **11/12/2026**. Số liệu lấy từ output đang có trong repo; khi chạy
+> Trạng thái snapshot: **12/12/2026**. Số liệu lấy từ output đang có trong repo; khi chạy
 > lại, `stats.json` / `metrics.json` là nguồn đúng, không phải tài liệu này.
 >
-> Cập nhật 11/12/2026: **prompt v2** (legend + structural focus + answer contract) đã là
+> Cập nhật 12/12/2026: **prompt v2** (legend + structural focus + answer contract) đã là
 > mặc định; **suite đa model × nhiều run** (`m2w-bench-suite`) có
 > **self-consistency + cross-model consensus**, report HTML/MD/CSV, `model_options` để mỗi
-> model một condition/provider riêng, và `merge: true` để **cộng dồn gallery** mà không chạy
-> lại model đã đánh giá.
+> model một condition/provider riêng, `merge: true` để **cộng dồn gallery** mà không chạy
+> lại model đã đánh giá, **`--pdf`** để xuất `report.pdf` + `report_full.pdf`, và preset
+> **Qwen2.5-VL local + Groq API** trong `configs/bench_suite_qwen_groq.yaml`.
 >
 > **Phạm vi chốt (03/12/2026):** repo này chỉ làm **dataset + benchmark**, **không train**.
 > Structural encoder / vision encoder / fusion / loss / trainer trong
 > [`plan/optional-method/`](plan/optional-method/) là hướng paper tương lai, **không nằm
 > trong kế hoạch hiện tại**. Kế hoạch benchmark-only chi tiết ở
 > [`benchmark-only-plan.md`](benchmark-only-plan.md).
+>
+> **Chạy prompt v2 ngay với Qwen2.5-VL local + Groq API:** xem **4A.7**.
 
 ---
 
@@ -44,6 +47,8 @@ Repo xây **dataset + benchmark** cho câu hỏi có điều kiện cấu trúc 
 | **Replace một model** (`--replace-model`, đổi condition) | ✅ 12/12/2026 |
 | **Ảnh cho suite** (`galleries/<model>/gallery.html`) | ✅ 12/12/2026 |
 | **Groq free preset** (qwen3.8-27b + gpt-oss) | ✅ 11/12/2026 |
+| **PDF tổng** (`report_full.pdf`) | ✅ 12/12/2026 |
+| **Preset Qwen2.5-VL local + Groq API** | ✅ 12/12/2026 |
 | **Answerer + model matrix** | ⬜ |
 | **Human validation** | ⬜ |
 | **Freeze v0 + release** | ⬜ |
@@ -66,7 +71,7 @@ uv run --no-sync python -m mind2web_vqg.treevqg.bench --help
 uv run --no-sync python -m mind2web_vqg.treevqg.suite --help
 ```
 
-Kỳ vọng: `multimodal` và `processed` **exists**; `238 passed`; help in ra các flag.
+Kỳ vọng: `multimodal` và `processed` **exists**; `247 passed`; help in ra các flag.
 
 > **Launcher vs `python -m`:** sau `uv sync`, các lệnh `m2w-*` có trong `.venv/Scripts`
 > (`m2w-build-bench`, `m2w-eval-bench`, `m2w-bench-suite`, `m2w-bench-report`, ...). Tài liệu
@@ -643,6 +648,73 @@ uv run --no-sync python -c "import json; from pathlib import Path; from mind2web
 Nếu vẫn lặp: tăng `temperature` (0.7), kiểm tra `prompt_version` trong manifest là `v2`,
 và xem `prompt.txt`/`metrics.json` của run.
 
+#### 4A.7. Chạy prompt v2 với Qwen2.5-VL local + Groq API (12/12/2026)
+
+Đây là runbook mới nhất khi muốn **so prompt v2** giữa model local và API. Prompt v2 đã là
+mặc định, nhưng cứ ghi `--prompt v2` để manifest ghi rõ.
+
+**Chuẩn bị một lần**
+
+```powershell
+# cài cả local VLM và OpenAI-compatible client
+uv sync --extra vlm --extra api
+
+# .env ở repo root (không commit): GROQ_API_KEY=gsk_...
+# tải Qwen2.5-VL-7B (~16 GB), bỏ qua nếu đã có cache
+uv run --no-sync python -m mind2web_vqg.models.download Qwen/Qwen2.5-VL-7B-Instruct
+```
+
+**Cách 1 — một suite gồm Qwen2.5-VL local + 3 model Groq (khuyến nghị)**
+
+Config mới: `configs/bench_suite_qwen_groq.yaml`.
+
+```powershell
+uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite `
+  --config configs/bench_suite_qwen_groq.yaml --open
+```
+
+- 4 model × 12 row: Qwen2.5-VL local (ảnh), Groq qwen3.8-27b (ảnh), 2 gpt-oss (text-only).
+- `combine: none` vì condition khác nhau → đọc bảng per-model, đừng lấy dòng `ALL`.
+- Output: `outputs/bench_suite/qwen25vl_groq_v2/` với `report.html`, `report.pdf`,
+  `report_full.pdf`, `galleries/<model>/gallery.html`.
+- `out_dir` mới nên không đụng kết quả cũ. Đổi prompt/config thì dùng `out_dir` mới hoặc
+  `--no-resume`; đừng trộn run v1/v2 trong cùng folder.
+
+**Cách 2 — chỉ Qwen2.5-VL local**
+
+```powershell
+uv run --no-sync python -m mind2web_vqg.treevqg.suite `
+  --model vlm/Qwen/Qwen2.5-VL-7B-Instruct `
+  --prompt v2 --with-image --per-type 3 --runs 1 `
+  --out-dir outputs/bench_suite/qwen25vl_v2 `
+  --gallery --pdf --open
+```
+
+**Cách 3 — chỉ Groq API (3 model như preset)**
+
+```powershell
+uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite `
+  --config configs/bench_suite_groq.yaml `
+  --prompt v2 --per-type 2 --runs 1 `
+  --out-dir outputs/bench_suite/groq_v2 `
+  --gallery --pdf --open
+```
+
+**Nếu lỗi**
+
+- `GROQ_API_KEY` chưa set → tạo `.env`, chạy với `--env-file .env`.
+- Groq 429/TPM → giảm `--per-type 1`, giữ `--runs 1`, chạy lại; `resume` giữ row đã xong.
+- gpt-oss trả `empty response` → tăng `max_new_tokens` lên 4096; preset đã dùng
+  `max_completion_tokens` + `reasoning_effort: low`.
+- Qwen local OOM → giảm `--max-pixels` (ví dụ `--max-pixels 1000000`) hoặc dùng máy nhiều
+  VRAM hơn; `--load-in-4bit` chỉ dùng khi đã cài `bitsandbytes`.
+- Chỉ muốn rebuild PDF/gallery từ output đã có, không chạy lại model:
+
+```powershell
+uv run m2w-bench-report --out-dir outputs/bench_suite/qwen25vl_groq_v2 `
+  --gallery --pdf --open
+```
+
 #### 4B. Answerer + baseline (**chưa có code — việc tiếp theo sau 4A qua gate**)
 
 **File cần tạo:** `src/mind2web_vqg/treevqg/bench_answer.py` (interface đồng bộ với `bench_eval.py`):
@@ -881,6 +953,7 @@ Hình: (1) pipeline, (2) grid 6 ảnh mỗi type một ví dụ, (3) confusion m
 | `pyproject.toml` | Khai báo `[project.scripts]`; thêm script mới thì thêm ở đây |
 | `configs/bench_suite.yaml` | Suite config: model, `model_options`, `runs`, sampling, `combine`, `merge`, `replace_models`, `gallery` |
 | `configs/bench_suite_groq.yaml` | Preset Groq free: 1 vision + 2 text-only, `merge: true` để cộng dồn gallery |
+| `configs/bench_suite_qwen_groq.yaml` | Prompt v2: Qwen2.5-VL local + 3 model Groq, `out_dir` mới, `--pdf` |
 | `configs/train_swift.yaml` | QLoRA config (chưa chạy) |
 
 ### 3.6 Test
@@ -994,7 +1067,12 @@ uv run m2w-bench-report --out-dir outputs/bench_suite/test_task \
 # Groq free: qwen3.8-27b (vision) + gpt-oss (text-only) trong cùng một suite
 uv sync --extra api
 uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite \
-  --config configs/bench_suite_groq.yaml --open
+  --config configs/bench_suite_groq.yaml --gallery --pdf --open
+
+# Prompt v2: Qwen2.5-VL local + 3 model Groq trong một suite/report
+uv sync --extra vlm --extra api
+uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite \
+  --config configs/bench_suite_qwen_groq.yaml --open
 
 # Thêm model mới vào gallery cũ, không chạy lại model đã có
 uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite \

@@ -1,0 +1,82 @@
+# Prompt v2 comparison: local Qwen2.5-VL + Groq API in one suite.
+#
+# Setup (once):
+#   uv sync --extra vlm --extra api
+#   # .env at repo root:
+#   GROQ_API_KEY=gsk_...
+#   # first run downloads ~16 GB; skip if already cached:
+#   uv run --no-sync python -m mind2web_vqg.models.download Qwen/Qwen2.5-VL-7B-Instruct
+#
+# Run:
+#   uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite \
+#       --config configs/bench_suite_qwen_groq.yaml --open
+#
+# This is a fresh `out_dir`/name, so old v1 or text-only runs are untouched.
+# It runs 4 models x 12 rows: Qwen2.5-VL locally, then 3 Groq models.
+# Free-tier limits: 30 req/min, 1K req/day, 8K tokens/min, 200K tokens/day.
+
+split: test_task
+examples: null
+types: null
+per_type: 2               # 2 x 6 types = 12 rows per model
+limit: null
+
+with_image: false         # per-model override below
+prompt: v2                # new prompt: legend + structural focus + answer contract
+max_new_tokens: 2048      # gpt-oss reasoning needs headroom; qwen stops at the question
+load_in_4bit: false
+max_pixels: null
+
+models:
+  - vlm/Qwen/Qwen2.5-VL-7B-Instruct   # local, reads the screenshot
+  - api/qwen/qwen3.8-27b              # Groq, reads the screenshot
+  - api/openai/gpt-oss-120b           # Groq, text-only: tree outline only
+  - api/openai/gpt-oss-20b            # Groq, text-only: tree outline only
+
+model_options:
+  vlm/Qwen/Qwen2.5-VL-7B-Instruct:
+    with_image: true
+    prompt: v2
+  api/qwen/qwen3.8-27b:
+    with_image: true
+    prompt: v2
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+  api/openai/gpt-oss-120b:
+    with_image: false
+    prompt: v2
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+    completion_tokens: true          # Groq reasoning models use max_completion_tokens
+    extra_body:
+      reasoning_effort: low
+      include_reasoning: false
+  api/openai/gpt-oss-20b:
+    with_image: false
+    prompt: v2
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+    completion_tokens: true
+    extra_body:
+      reasoning_effort: low
+      include_reasoning: false
+
+runs: 1                   # keep 1 on the free tier; raise once you know the quota
+temperature: 0.7
+top_p: 0.95
+seed: 13
+
+# Conditions differ (vision vs text-only, local vs API): compare per model.
+# Switch to `consensus` only when every model shares `with_image`/`prompt`.
+combine: none
+vote_threshold: 0.5
+
+resume: true
+merge: false              # full run for this new prompt folder
+out_dir: null
+name: qwen25vl_groq_v2
+
+gallery: true
+gallery_per_type: 3
+gallery_pdf: false
+pdf: true                 # report.pdf + report_full.pdf
