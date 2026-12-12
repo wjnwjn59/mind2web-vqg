@@ -46,6 +46,7 @@ class APIModel(QuestionGenerator):
         seed: int | None = None,
         base_url: str | None = None,
         api_key: str | None = None,
+        completion_tokens: bool = False,
     ) -> None:
         from openai import OpenAI  # lazy import so the `api` extra is optional
 
@@ -60,6 +61,7 @@ class APIModel(QuestionGenerator):
         self.extra_body = extra_body
         self.top_p = top_p
         self.seed = seed
+        self.completion_tokens = completion_tokens
 
     def set_seed(self, seed: int | None) -> None:
         self.seed = seed
@@ -78,11 +80,12 @@ class APIModel(QuestionGenerator):
             ]
         messages.append({"role": "user", "content": content})
 
+        token_param = "max_completion_tokens" if self.completion_tokens else "max_tokens"
         kwargs: dict = {
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            token_param: self.max_tokens,
             "extra_body": self.extra_body,
         }
         if self.top_p is not None:
@@ -90,4 +93,15 @@ class APIModel(QuestionGenerator):
         if self.seed is not None:
             kwargs["seed"] = self.seed
         resp = self.client.chat.completions.create(**kwargs)  # type: ignore[arg-type]
-        return (resp.choices[0].message.content or "").strip()
+        choice = resp.choices[0]
+        content = (choice.message.content or "").strip()
+        if not content:
+            finish = getattr(choice, "finish_reason", None)
+            raise RuntimeError(
+                f"{self.model} returned an empty response"
+                + (f" (finish_reason={finish})" if finish else "")
+                + "; reasoning models may have used all tokens. Increase "
+                "max_new_tokens (e.g. 2048) or set model_options.<model>.extra_body "
+                "reasoning_effort to 'low'."
+            )
+        return content

@@ -91,7 +91,7 @@ Read by `treevqg/suite.py`. Every field can be overridden on the command line.
 | --- | --- |
 | `split` / `examples` / `types` / `per_type` / `limit` | the bench row set (same meaning as `m2w-build-bench`) |
 | `models` | list of `api/...`, `hf/...`, `vlm/...` names; all run on the same rows |
-| `model_options` | per-model overrides keyed by the exact model name: `with_image`, `prompt`, `base_url`, `api_key_env` (lets one suite mix vision/text and providers) |
+| `model_options` | per-model overrides keyed by the exact model name: `with_image`, `prompt`, `base_url`, `api_key_env`, `completion_tokens`, `extra_body` (lets one suite mix vision/text, providers and reasoning settings) |
 | `runs` | samples per model; set `temperature > 0` or every run is identical |
 | `temperature` / `top_p` / `seed` | sampling; run `i` uses `seed + i - 1` |
 | `prompt` | `v2` (tree legend + focus + answer contract) or `v1` (old flat prompt) |
@@ -101,7 +101,8 @@ Read by `treevqg/suite.py`. Every field can be overridden on the command line.
 | `resume` | keep finished `(model, run)` predictions |
 | `merge` | keep models already in `out_dir`, evaluate only the new ones, then rebuild the gallery; `--no-merge` forces a full re-run |
 | `replace_models` / `--replace-model` | with `merge`, re-evaluate these existing models and replace their runs (e.g. change `with_image`); model must be in `models:` |
-| `gallery` / `gallery_per_type` / `gallery_pdf` | also render `galleries/<model>/gallery.html` (images + predictions); rows per type, 0 = all; `gallery_pdf` adds `gallery.pdf` |
+| `gallery` / `gallery_per_type` / `gallery_pdf` | also render `galleries/<model>/gallery.html` (images + predictions); rows per type, 0 = all; `gallery_pdf` adds a per-model `gallery.pdf` |
+| `pdf` | also export `report.pdf`; with `gallery` it also writes `report_full.pdf` (summary + every gallery) |
 | `out_dir` / `name` | output folder (default `outputs/bench_suite/<name-or-split>`) |
 
 ## Creating your own config

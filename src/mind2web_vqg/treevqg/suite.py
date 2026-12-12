@@ -105,6 +105,8 @@ class SuiteConfig:
     gallery_per_type: int = 3
     #: Also export a PDF next to each gallery (gallery.pdf).
     gallery_pdf: bool = False
+    #: Export report.pdf, and with galleries a combined report_full.pdf.
+    pdf: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> SuiteConfig:
@@ -151,6 +153,13 @@ class SuiteConfig:
                 "put it in .env and run with --env-file .env"
             )
         return key
+
+    def api_extra_body(self, model: str) -> dict[str, Any] | None:
+        value = self.options(model).get("extra_body")
+        return dict(value) if isinstance(value, dict) else None
+
+    def completion_tokens_for(self, model: str) -> bool:
+        return bool(self.options(model).get("completion_tokens", False))
 
     def validate(self) -> None:
         if not self.models:
@@ -555,6 +564,8 @@ def _default_factory(config: SuiteConfig) -> Callable[[str], Any]:
             seed=config.seed,
             base_url=config.api_base_url(name),
             api_key=config.api_key(name),
+            extra_body=config.api_extra_body(name),
+            completion_tokens=config.completion_tokens_for(name),
         )
 
     return factory
@@ -738,14 +749,19 @@ def run_suite(
     tree_io.write_json(report_config.to_dict(), root / "suite.json")
     tree_io.write_json(manifest, root / "manifest.json")
     bundle = build_bundle(report_config, rows, merged_results, root, examples=examples)
+    galleries: dict[str, str] = {}
     if report_config.gallery:
-        bundle["galleries"] = build_galleries(
+        galleries = build_galleries(
             report_config,
             root,
             merged_results,
             examples,
-            pdf=report_config.gallery_pdf,
+            pdf=report_config.gallery_pdf or report_config.pdf,
         )
+        bundle["galleries"] = galleries
+    pdfs = export_pdfs(report_config, root, rows, bundle, galleries)
+    if pdfs:
+        bundle["pdfs"] = pdfs
     return bundle
 
 
@@ -1004,6 +1020,64 @@ def build_galleries(
         )
 
     return galleries
+
+
+def build_report_pdf(
+    config: SuiteConfig,
+    root: Path,
+    rows: list[dict[str, Any]],
+    report_html: str | Path,
+) -> Path:
+    """Export the self-contained suite report to ``report.pdf``."""
+    from mind2web_vqg.treevqg import visualize as viz
+
+    destination = root / "report.pdf"
+    _, engine = viz.export_pdf(
+        Path(report_html),
+        destination,
+        rows=rows,
+        out_dir=root,
+        title=f"TreeVQG-Bench — {config.split}",
+    )
+    print(f"[suite] report PDF -> {destination} ({engine})")
+    return destination
+
+
+def merge_pdfs(paths: list[Path], destination: Path) -> Path:
+    """Concatenate PDFs in order; used for the combined report."""
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for path in paths:
+        writer.append(str(path))
+    with destination.open("wb") as handle:
+        writer.write(handle)
+    writer.close()
+    print(f"[suite] combined PDF -> {destination}")
+    return destination
+
+
+def export_pdfs(
+    config: SuiteConfig,
+    root: Path,
+    rows: list[dict[str, Any]],
+    bundle: dict[str, Any],
+    galleries: dict[str, str],
+) -> dict[str, str]:
+    """Build ``report.pdf`` and, when galleries exist, ``report_full.pdf``."""
+    if not config.pdf:
+        return {}
+    report_pdf = build_report_pdf(config, root, rows, bundle["report_html"])
+    result = {"report": str(report_pdf)}
+    pdfs = [report_pdf]
+    for html_path in galleries.values():
+        pdf = Path(html_path).with_suffix(".pdf")
+        if pdf.is_file():
+            pdfs.append(pdf)
+    if len(pdfs) > 1:
+        full = merge_pdfs(pdfs, root / "report_full.pdf")
+        result["full"] = str(full)
+    return result
 
 
 def _prediction_rows(
@@ -1500,6 +1574,7 @@ def _config_from_args(args: argparse.Namespace) -> SuiteConfig:
         "gallery",
         "gallery_per_type",
         "gallery_pdf",
+        "pdf",
     ):
         value = getattr(args, key, None)
         if value is not None:
@@ -1590,6 +1665,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="also export gallery.pdf next to each gallery",
     )
+    parser.add_argument(
+        "--pdf",
+        action="store_true",
+        default=None,
+        help="export report.pdf, plus report_full.pdf with galleries",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the plan, load no model")
     parser.add_argument("--open", action="store_true", help="open report.html when done")
     args = parser.parse_args(argv)
@@ -1622,6 +1703,11 @@ def report_main(argv: list[str] | None = None) -> int:
         help="also export gallery.pdf next to each gallery",
     )
     parser.add_argument(
+        "--pdf",
+        action="store_true",
+        help="export report.pdf, plus report_full.pdf with galleries",
+    )
+    parser.add_argument(
         "--open", action="store_true", help="open report.html (and the first gallery)"
     )
     args = parser.parse_args(argv)
@@ -1641,8 +1727,10 @@ def report_main(argv: list[str] | None = None) -> int:
             results,
             examples,
             per_type=args.gallery_per_type,
-            pdf=args.gallery_pdf,
+            pdf=args.gallery_pdf or args.pdf,
         )
+    if args.pdf:
+        export_pdfs(replace(config, pdf=True), root, rows, bundle, galleries)
     if args.open:
         open_report(bundle["report_html"])
         if galleries:

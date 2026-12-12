@@ -19,6 +19,7 @@ outputs/
 ├── bench_suite/<split>/     # many models × many runs (`m2w-bench-suite`)
 │   ├── report.html          # leaderboard + agreement + disagreements (open this)
 │   ├── report.md / report.csv
+│   ├── report.pdf / report_full.pdf  # summary PDF; full = summary + galleries (--pdf)
 │   ├── manifest.json / suite.json
 │   ├── runs/<model>/<prompt>-runNN/   # raw per-run predictions + metrics
 │   ├── consensus/{<model>,all}/        # self-consistency + cross-model consensus
@@ -123,12 +124,20 @@ To render (or re-render) galleries from an existing run without re-evaluating mo
 
 ```bash
 uv run m2w-bench-report --out-dir outputs/bench_suite/<name> \
-  --gallery --gallery-per-type 3 --gallery-pdf
+  --gallery --gallery-per-type 3 --pdf
 ```
 
 `gallery: true` in the suite config (or `--gallery`) renders galleries during a suite
 run; `--no-gallery` skips them. `gallery_per_type` defaults to 3 (`0` = every row).
-`--gallery-pdf` also writes `gallery.pdf` next to each `gallery.html` for sharing.
+`--pdf` writes `report.pdf`; combined with `--gallery` it also writes
+`report_full.pdf` (summary tables + every model gallery). `--gallery-pdf` only writes
+the per-model `gallery.pdf` files.
+
+Reasoning models (Groq `gpt-oss-*`) need `max_completion_tokens` and enough headroom:
+set `model_options.<model>.completion_tokens: true` and `max_new_tokens: 2048` (or use
+`extra_body: {reasoning_effort: low, include_reasoning: false}`). The API backend raises
+an `empty response` error instead of recording 0 predictions when the model spends all
+tokens on reasoning.
 
 Set `merge: true` (or pass `--merge`) to keep the models already in the folder and
 evaluate only the new names in the config; `manifest.json` then accumulates one entry

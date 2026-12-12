@@ -61,3 +61,4 @@ name: null
 gallery: true             # also render galleries/<model>/gallery.html (images + predictions)
 gallery_per_type: 3       # rows per type in each gallery; 0 = all rows
 gallery_pdf: false        # true = also export gallery.pdf next to each gallery
+pdf: false                # true = report.pdf; with gallery also report_full.pdf

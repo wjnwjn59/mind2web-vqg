@@ -18,6 +18,7 @@ from mind2web_vqg.treevqg.suite import (
     combine_candidates,
     consensus_predictions,
     load_results,
+    merge_pdfs,
     run_suite,
     similarity,
 )
@@ -95,6 +96,14 @@ def test_prompt_v2_explains_the_tree_and_adds_structural_evidence() -> None:
     assert be.ANSWER_CONTRACTS["container_membership"] in prompt
     # the original condition stays last, so the * marker is the final token
     assert prompt.endswith("*")
+
+
+def test_prompt_v2_does_not_contain_the_gold_question_or_a_sample_question() -> None:
+    row = _row("a:0")
+    prompt = be.build_prompt(row, with_image=True, prompt_version="v2")
+    assert row["question"] not in prompt
+    assert "Checkout" not in prompt
+    assert "for example" not in prompt.lower()
 
 
 def test_prompt_v2_does_not_repeat_a_focus_block_already_in_the_condition() -> None:
@@ -437,6 +446,24 @@ def test_merge_refuses_a_different_row_set(tmp_path: Path) -> None:
         run_suite(second, model_factory=lambda name: FakeModel("Which section holds Add?"))
 
 
+def test_merge_pdfs_concatenates_pages(tmp_path: Path) -> None:
+    from pypdf import PdfReader, PdfWriter
+
+    def make_pdf(path: Path, pages: int) -> None:
+        writer = PdfWriter()
+        for _ in range(pages):
+            writer.add_blank_page(width=100, height=100)
+        with path.open("wb") as handle:
+            writer.write(handle)
+
+    first = tmp_path / "first.pdf"
+    second = tmp_path / "second.pdf"
+    make_pdf(first, 1)
+    make_pdf(second, 2)
+    merged = merge_pdfs([first, second], tmp_path / "merged.pdf")
+    assert len(PdfReader(str(merged)).pages) == 3
+
+
 def test_merge_on_a_fresh_directory_runs_every_model(tmp_path: Path) -> None:
     examples = tmp_path / "examples.jsonl"
     examples.write_text(json.dumps(_row("a:0")) + "\n", encoding="utf-8")
@@ -559,6 +586,8 @@ def test_default_factory_passes_per_model_provider(
             "api/qwen/qwen3.8-27b": {
                 "base_url": "https://api.groq.com/openai/v1",
                 "api_key_env": "GROQ_TEST_KEY",
+                "extra_body": {"reasoning_effort": "low"},
+                "completion_tokens": True,
             }
         },
     )
@@ -566,6 +595,8 @@ def test_default_factory_passes_per_model_provider(
     suite_mod._default_factory(config)("api/qwen/qwen3.8-27b")
     assert captured["api/qwen/qwen3.8-27b"]["base_url"] == "https://api.groq.com/openai/v1"
     assert captured["api/qwen/qwen3.8-27b"]["api_key"] == "gsk_test"
+    assert captured["api/qwen/qwen3.8-27b"]["extra_body"] == {"reasoning_effort": "low"}
+    assert captured["api/qwen/qwen3.8-27b"]["completion_tokens"] is True
 
 
 def test_load_model_forwards_provider_options(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -583,11 +614,15 @@ def test_load_model_forwards_provider_options(monkeypatch: pytest.MonkeyPatch) -
         max_new_tokens=64,
         base_url="https://api.groq.com/openai/v1",
         api_key="gsk_test",
+        extra_body={"reasoning_effort": "low"},
+        completion_tokens=True,
     )
     assert captured["name"] == "api/qwen/qwen3.8-27b"
     assert captured["base_url"] == "https://api.groq.com/openai/v1"
     assert captured["api_key"] == "gsk_test"
     assert captured["max_tokens"] == 64
+    assert captured["extra_body"] == {"reasoning_effort": "low"}
+    assert captured["completion_tokens"] is True
 
 
 def test_run_suite_applies_per_model_condition(tmp_path: Path) -> None:

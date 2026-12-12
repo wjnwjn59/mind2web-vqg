@@ -5,9 +5,9 @@
 #   # put this in .env, then pass --env-file .env
 #   GROQ_API_KEY=gsk_...
 #
-# Run:
+# Run (--pdf writes report.pdf + report_full.pdf):
 #   uv run --no-sync --env-file .env python -m mind2web_vqg.treevqg.suite \
-#       --config configs/bench_suite_groq.yaml --open
+#       --config configs/bench_suite_groq.yaml --gallery --pdf --open
 #
 # Free-tier limits (Dec 2026): 30 req/min, 1K req/day, 8K tokens/min, 200K tokens/day.
 # One image counts as ~2048 input tokens, so start with `per_type: 2` and `runs: 1`.
@@ -23,7 +23,7 @@ limit: null
 
 with_image: false         # default; individual models override this below
 prompt: v2
-max_new_tokens: 128       # qwen3.8 defaults to no thinking, but keep headroom
+max_new_tokens: 2048      # gpt-oss spends tokens on reasoning; 128 returned empty
 load_in_4bit: false
 max_pixels: null
 
@@ -41,10 +41,18 @@ model_options:
     with_image: false
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
+    completion_tokens: true          # Groq reasoning models use max_completion_tokens
+    extra_body:
+      reasoning_effort: low
+      include_reasoning: false
   api/openai/gpt-oss-20b:
     with_image: false
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
+    completion_tokens: true
+    extra_body:
+      reasoning_effort: low
+      include_reasoning: false
 
 runs: 1                   # keep 1 on the free tier; raise once you know the quota
 temperature: 0.7
@@ -69,3 +77,4 @@ name: groq_free
 gallery: true             # galleries/<model>/gallery.html: screenshots + predictions
 gallery_per_type: 3       # keep small on the free tier; 0 = every row
 gallery_pdf: false        # true = also export gallery.pdf (handy for sharing)
+pdf: false                # true = report.pdf; with gallery also report_full.pdf

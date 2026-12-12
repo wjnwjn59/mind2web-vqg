@@ -149,11 +149,14 @@ SILENT_PLAN = (
 
 GROUNDING_RULES = (
     "Grounding rules:\n"
-    "- Quote at least one exact visible label from the tree (for example \"Continue\") so "
-    "the question is anchored to the real page.\n"
+    "- Quote at least one exact visible label from the tree so the question is anchored to "
+    "the real page.\n"
     "- Refer to a section/container by its heading or aria-label, not by a node id or by "
     "its indentation.\n"
     "- Name the role (button, link, text field, section, ...) only when the tree shows it.\n"
+    "- Use the answer contract only to choose the question type; do not copy its wording, "
+    "and do not copy any example question. Paraphrase in your own words.\n"
+    "- Vary the opening and phrasing across rows instead of reusing one rigid template.\n"
     "- Never write '*', 'the target', 'the marked node', a node id, or the word 'tree' in "
     "the question.\n"
     "- Do not answer the question and do not include the expected answer.\n"
@@ -746,6 +749,8 @@ def load_model(
     seed: int | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
+    extra_body: dict[str, Any] | None = None,
+    completion_tokens: bool = False,
 ) -> Any:
     """Build a backend from :mod:`mind2web_vqg.models` (imports torch only here)."""
     from mind2web_vqg.models import build_model
@@ -763,6 +768,10 @@ def load_model(
             kwargs["base_url"] = base_url
         if api_key:
             kwargs["api_key"] = api_key
+        if extra_body:
+            kwargs["extra_body"] = extra_body
+        if completion_tokens:
+            kwargs["completion_tokens"] = completion_tokens
     elif resolved.startswith("hf/"):
         kwargs = {
             "max_new_tokens": max_new_tokens,
